@@ -46,14 +46,12 @@ export class BusinessResolver {
       normQuery.includes('مع الرز') ||
       normQuery.includes('ينطبخ مع')
     ) {
-      // Find food items that go with rice (e.g. Ghee / سمن)
       const riceItems = catalog.filter(p => {
         const np = this.normalizeArabic(p.name);
         return np.includes('سمن') || np.includes('تونه') || np.includes('تونة');
       });
 
       if (riceItems.length > 0) {
-        // Sort by price ascending if cheapest requested or default
         riceItems.sort((a, b) => a.price - b.price);
         return { status: 'RESOLVED', rawText, queryPhrase, product: riceItems[0], quantity: qty };
       }
@@ -65,7 +63,31 @@ export class BusinessResolver {
       return { status: 'RESOLVED', rawText, queryPhrase, product: exactMatch, quantity: qty };
     }
 
-    // 3. Synonym / Brand / Distinctive Keyword Mappings
+    // 3. Token-based matching against catalog items
+    const stopWords = ['أريد', 'اريد', 'اشتي', 'أشتي', 'حقكم', 'حق', 'من', 'علبة', 'علب', 'حبة', 'حبات', 'كيلو', 'كجم', 'بكت', 'كرتون', 'الشيء', 'الارخص', 'اللي', 'هل', 'عندكم', 'موجود'];
+    const normCleanQuery = normQuery.replace(/^ال/, '');
+
+    const queryTokens = normQuery
+      .split(/\s+/)
+      .map(t => t.replace(/^ال/, ''))
+      .filter(t => t.length >= 2 && !stopWords.includes(t));
+
+    if (queryTokens.length > 0) {
+      // Find all products where ALL queryTokens are matched in product name
+      const fullMatches = catalog.filter(p => {
+        const pNorm = this.normalizeArabic(p.name);
+        const pTokens = pNorm.split(/\s+/).map(t => t.replace(/^ال/, ''));
+        return queryTokens.every(qt => pTokens.some(pt => pt === qt || pt.includes(qt) || qt.includes(pt)));
+      });
+
+      if (fullMatches.length === 1) {
+        return { status: 'RESOLVED', rawText, queryPhrase, product: fullMatches[0], quantity: qty };
+      } else if (fullMatches.length > 1) {
+        return { status: 'AMBIGUOUS', rawText, queryPhrase, candidates: fullMatches, quantity: qty };
+      }
+    }
+
+    // 4. Synonym / Brand / Distinctive Keyword Mappings
     let targetKeyword = normQuery;
     if (normQuery.includes('الماس') || (normQuery.includes('سمن') && !normQuery.includes('قمر'))) {
       targetKeyword = 'سمن الماس';
@@ -88,7 +110,7 @@ export class BusinessResolver {
       return { status: 'RESOLVED', rawText, queryPhrase, product: mappedMatch, quantity: qty };
     }
 
-    // 4. Candidate Matching
+    // 5. Partial Keyword Matching
     const candidates = catalog.filter(p => {
       const normProdName = this.normalizeArabic(p.name);
       return normProdName.includes(targetKeyword) || targetKeyword.includes(normProdName);
@@ -100,25 +122,6 @@ export class BusinessResolver {
       return { status: 'AMBIGUOUS', rawText, queryPhrase, candidates, quantity: qty };
     }
 
-    // 5. Token-based matching
-    const tokens = normQuery
-      .split(/\s+/)
-      .filter(t => t.length > 2 && !['علبة', 'علب', 'حبة', 'حبات', 'كيلو', 'كجم', 'حقكم', 'حق', 'من', 'ابو', 'الشيء', 'الارخص', 'اللي'].includes(t));
-
-    if (tokens.length > 0) {
-      const partialCandidates = catalog.filter(p => {
-        const normProdName = this.normalizeArabic(p.name);
-        return tokens.some(t => normProdName.includes(t));
-      });
-
-      if (partialCandidates.length === 1) {
-        return { status: 'RESOLVED', rawText, queryPhrase, product: partialCandidates[0], quantity: qty };
-      } else if (partialCandidates.length > 1) {
-        return { status: 'AMBIGUOUS', rawText, queryPhrase, candidates: partialCandidates, quantity: qty };
-      }
-    }
-
-    // 6. Explicit Not Found
     return { status: 'NOT_FOUND', rawText, queryPhrase, quantity: qty };
   }
 }

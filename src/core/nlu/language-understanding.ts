@@ -18,6 +18,7 @@ export type UniversalIntentType =
   | 'REPLACE_ITEM'
   | 'QUANTITY_CHANGE'
   | 'REMOVE_ITEM'
+  | 'PAYMENT_INFO_QUERY'
   | 'UNKNOWN';
 
 export type ProductResolutionConfidence =
@@ -474,7 +475,7 @@ export class UniversalLanguageUnderstandingProvider implements ILanguageUndersta
    */
   public extractProductRequests(text: string): ProductRequestItem[] {
     let cleaned = text
-      .replace(/(?:^|\s+)(?:مرحبا|اهلين|أهلين|السلام\s+عليكم|سلام|أريد|اريد|اشتري|أشتري|بدنا|طلب|حط|أضف|اضف|أبي|ابي|أبغى|ابغى|هات|اعطني|أعطني)(?=\s+|$)/gi, ' ')
+      .replace(/(?:^|\s+)(?:مرحبا|اهلين|أهلين|السلام\s+عليكم|سلام|أريد|اريد|اشتي|أشتي|اشتري|أشتري|بدنا|طلب|حط|أضف|اضف|ضيف|أبي|ابي|أبغى|ابغى|هات|اعطني|أعطني)(?=\s+|$)/gi, ' ')
       .replace(/(?:^|\s+)(?:كم\s+سعر|بكم|سعر|هل\s+يوجد|هل\s+عندكم|هل\s+متوفر|متوفر|موجود|عندكم|\?|؟)(?=\s+|$)/gi, ' ')
       .trim();
 
@@ -490,34 +491,43 @@ export class UniversalLanguageUnderstandingProvider implements ILanguageUndersta
       return [{ rawText: text, queryPhrase: namePart, quantity: q }];
     }
 
-    const rawParts = cleaned.split(/(?:\s+و(?!(?:لد|احد)(?:\s+|$))(?=[\u0600-\u06FF\d])|\s+و\s+|\s*,\s*|\n+|\s*\+\s*)/);
+    // Split multi-product phrases by conjunctions and punctuation
+    const rawParts = cleaned.split(/(?:\s+وكمان\s+|\s+كمان\s+|\s*,\s*|\s*،\s*|\n+|\s*\+\s*|\s+و(?!(?:لد|احد|سط|رق|رد|كالة)(?:\s+|$))(?=[\u0600-\u06FF\d])|\s+و\s+)/);
     const requests: ProductRequestItem[] = [];
 
     for (let rawPart of rawParts) {
       let part = rawPart.trim().replace(/[؟\?]/g, '');
       if (!part) continue;
 
-      // Strip leading 'و' if part starts with 'و' followed by letters or digits, except 'واحد' or 'ولد'
-      if (/^و(?=[\u0600-\u06FFa-zA-Z\d])/.test(part) && !part.startsWith('واحد') && !part.startsWith('ولد')) {
+      // Strip leading 'و' if part starts with 'و' followed by letters or digits, except 'واحد' or 'ولد' or 'وسط'
+      if (/^و(?=[\u0600-\u06FFa-zA-Z\d])/.test(part) && !part.startsWith('واحد') && !part.startsWith('ولد') && !part.startsWith('وسط')) {
         part = part.substring(1).trim();
       }
+
+      if (!part) continue;
 
       let quantity = 1;
       let unit: string | undefined;
 
-      const numMatch = part.match(/(\d+)\s*(حبة|حبات|علبة|علب|كرتون|كيلو|كجم)?/);
+      const numMatch = part.match(/(\d+)\s*(حبة|حبات|علبة|علب|بكت|كرتون|كيلو|كجم)?/);
       if (numMatch) {
-        quantity = parseInt(numMatch[1], 10);
+        quantity = parseInt(numMatch[1], 10) || 1;
         if (numMatch[2]) unit = numMatch[2];
-      } else if (part.includes('اثنان') || part.includes('حبتين') || part.includes('علبتين') || part.includes('كيلوين')) {
+      } else if (part.includes('اثنان') || part.includes('اثنين') || part.includes('حبتين') || part.includes('علبتين') || part.includes('كيلوين')) {
         quantity = 2;
+      } else if (part.includes('ثلاثة') || part.includes('ثلاث')) {
+        quantity = 3;
+      } else if (part.includes('اربعة') || part.includes('اربع')) {
+        quantity = 4;
+      } else if (part.includes('خمسة') || part.includes('خمس')) {
+        quantity = 5;
       }
 
       let queryPhrase = part
-        .replace(/(?:^|\s+)(?:أريد|اريد|اشتري|أشتري|بدنا|طلب|حط|أضف|اضف|أبي|ابي|أبغى|ابغى|هات|اعطني|أعطني)(?=\s+|$)/gi, ' ')
+        .replace(/(?:^|\s+)(?:أريد|اريد|اشتي|أشتي|اشتري|أشتري|بدنا|طلب|حط|أضف|اضف|ضيف|أبي|ابي|أبغى|ابغى|هات|اعطني|أعطني)(?=\s+|$)/gi, ' ')
         .replace(/(?:^|\s+)(?:مرحبا|اهلين|أهلين|سلام)(?=\s+|$)/gi, ' ')
         .replace(/\b\d+\b/g, ' ')
-        .replace(/(?:^|\s+)(?:حبة|حبات|علبة|علب|كرتون|كيلو|كجم|من|حقكم|حق|اللي)(?=\s+|$)/gi, ' ')
+        .replace(/(?:^|\s+)(?:حبة|حبات|علبة|علب|بكت|كرتون|من|حقكم|حق|اللي)(?=\s+|$)/gi, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 

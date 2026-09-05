@@ -137,6 +137,7 @@ describe('CMD-103 — Live Checkout Correction & Customer Identity Gate Suite', 
     await checkoutEngine.handleCheckoutMessage('كاش عند الاستلام', mockSession, mockContext);
 
     // Try confirm without customerName
+    mockSession.checkoutState!.customerPhone = '7747480112';
     const res = await checkoutEngine.handleCheckoutMessage('نعم أؤكد الطلب', mockSession, mockContext);
     expect(res).toContain('الاسم الكريم');
     expect(mockSession.checkoutState?.createdOrderId).toBeUndefined();

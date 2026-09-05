@@ -47,7 +47,8 @@ describe('CMD-089 — REAL ADMIN NOTIFICATION CHANNEL DISCOVERY & ZERO-COST LIVE
         paymentMethodId: 'pay-cod',
         paymentMethodName: 'كاش عند الاستلام',
         deliveryFee: 500,
-        customerPhone: '770000000'
+        customerPhone: '770000000',
+        customerName: 'عميل المتجر'
       }
     };
   }

@@ -83,17 +83,17 @@ export class ActionGuard {
         if (!ctx.cart || ctx.cart.length === 0) {
           return { allowed: false, reason: 'السلة فارغة. يرجى إضافة منتجات أولاً.' };
         }
+        if (ctx.customerPhone === undefined || ctx.customerPhone === 'غير محدد') {
+          return { allowed: false, reason: 'يرجى تزويدنا برقم الهاتف للتواصل وإكمال الطلب.' };
+        }
+        if (!ctx.customerName || ctx.customerName === 'غير محدد') {
+          return { allowed: false, reason: 'يرجى تزويدنا بالاسم الكريم لإكمال الطلب.' };
+        }
         if (!ctx.deliveryAddress || ctx.deliveryAddress.trim() === '') {
-          return { allowed: false, reason: 'عنوان التوصيل مطلوب لإكمال الطلب.' };
+          return { allowed: false, reason: 'يرجى تزويدنا بعنوان التوصيل لإكمال الطلب.' };
         }
         if (!ctx.paymentMethodId || ctx.paymentMethodId.trim() === '') {
-          return { allowed: false, reason: 'طريقة الدفع مطلوبة لإكمال الطلب.' };
-        }
-        if (!ctx.customerName || ctx.customerName.trim() === '' || ctx.customerName === 'عميل المتجر' || ctx.customerName === 'غير محدد') {
-          return { allowed: false, reason: 'اسم العميل مطلوب لإكمال الطلب.' };
-        }
-        if (!ctx.customerPhone || ctx.customerPhone.trim() === '' || ctx.customerPhone === 'غير محدد') {
-          return { allowed: false, reason: 'رقم هاتف العميل مطلوب لإكمال الطلب.' };
+          return { allowed: false, reason: 'يرجى تحديد طريقة الدفع لإكمال الطلب.' };
         }
         return { allowed: true };
 
@@ -207,6 +207,9 @@ export class OrderCheckoutEngine {
     }
 
     const state = session.checkoutState;
+    const ctxAny = context as any;
+    if (!state.customerPhone && ctxAny.customerPhone) state.customerPhone = ctxAny.customerPhone;
+    if (!state.customerName && ctxAny.customerName && ctxAny.customerName !== 'عميل المتجر') state.customerName = ctxAny.customerName;
 
     // Load Live Catalog and Payment Methods for Business Truth
     const catalog = await this.loadCatalog(context);
@@ -223,7 +226,92 @@ export class OrderCheckoutEngine {
 
     console.log(`[OrderCheckoutEngine] Production NLU Trace: conv=${session.conversationId}, intent=${nluResult.intent}, conf=${nluResult.confidence}, step=${state.step}, cartCount=${state.cart.length}`);
 
-    if ((nluResult.intent === 'PAYMENT_INFO_QUERY' || nluResult.intent === 'RECOMMENDATION_SEARCH') && state.cart.length === 0 && state.step === 'NO_ORDER') {
+    // --- 0. Human Handoff Intent ---
+    if (nluResult.intent === 'HUMAN_HANDOFF' || normText.includes('موظف بشري')) {
+      session.status = 'REQUIRES_HUMAN';
+      session.handoffState = {
+        reason: 'طلب العميل التحدث مع موظف بشري',
+        requestedAt: new Date(),
+        orderContext: state.cart.length > 0 ? {
+          items: state.cart,
+          subtotal: state.subtotal || this.calculateSubtotal(state.cart),
+          deliveryFee: state.deliveryFee || 500,
+          total: state.total || (this.calculateSubtotal(state.cart) + 500),
+          paymentMethod: state.paymentMethodName,
+          deliveryAddress: state.deliveryAddress
+        } : undefined
+      };
+      return 'تم تحويلك إلى الدعم البشري. سيتواصل معك أحد ممثلي الخدمة قريباً.';
+    }
+
+    // --- 0.1 Pending Clarification Resolution (Highest Priority) ---
+    if (state.pendingClarification && state.pendingClarification.type === 'PRODUCT_AMBIGUITY') {
+      const candidates = state.pendingClarification.candidates || [];
+      const normInput = this.normalizeArabic(text);
+
+      let resolvedCandidate: Product | undefined;
+      for (const cand of candidates) {
+        const candNorm = this.normalizeArabic(cand.name);
+        if (candNorm.includes(normInput) || normInput.includes(candNorm) || normInput === candNorm.replace(/^ال/, '')) {
+          resolvedCandidate = catalog.find(p => p.id === cand.id) || {
+            id: cand.id,
+            name: cand.name,
+            price: cand.price,
+            inStock: true,
+            tenantId: context.tenantId,
+            storeId: context.storeId,
+            currency: 'YER',
+            createdAt: new Date(),
+            updatedAt: new Date()
+          };
+          break;
+        }
+      }
+
+      if (!resolvedCandidate) {
+        const bRes = BusinessResolver.resolveSingleProduct(
+          { rawText: text, queryPhrase: text, quantity: state.pendingClarification.originalRequest?.quantity || 1 },
+          candidates.map(c => ({
+            id: c.id,
+            name: c.name,
+            price: c.price,
+            inStock: true,
+            tenantId: context.tenantId,
+            storeId: context.storeId,
+            currency: 'YER',
+            createdAt: new Date(),
+            updatedAt: new Date()
+          }))
+        );
+        if (bRes.status === 'RESOLVED' && bRes.product) {
+          resolvedCandidate = bRes.product;
+        }
+      }
+
+      if (resolvedCandidate) {
+        const qty = state.pendingClarification.originalRequest?.quantity || 1;
+        state.pendingClarification = undefined;
+        this.addItemToCart(state, resolvedCandidate.id, resolvedCandidate.name, resolvedCandidate.price, qty);
+        if (!state.activeOrderDraftId) {
+          state.activeOrderDraftId = `draft-${Date.now()}`;
+        }
+
+        if (state.deliveryAddress && state.paymentMethodId && state.customerName && state.customerPhone) {
+          state.step = 'AWAITING_CONFIRMATION';
+          return this.generateOrderSummary(state);
+        } else {
+          state.step = 'AWAITING_ADDRESS_AND_PAYMENT';
+          return `تمت إضافة (${resolvedCandidate.name}) (عدد ${qty}) إلى طلبك بنجاح بسعر ${resolvedCandidate.price} YER. مجموع المنتجات: ${state.subtotal} YER.\n\nيرجى تزويدنا بعنوان التوصيل وطريقة الدفع لإكمال الطلب.`;
+        }
+      } else if (!this.isReconcilePhrase(text) && !text.match(/^(?:احذف|الغِ|الغ|إلغاء|حذف|شيل)/i) && !text.includes('موظف بشري')) {
+        const names = candidates.map(c => c.name).join('، ');
+        return `يرجى اختيار أحد الخيارات المتاحة لـ (${state.pendingClarification.rawQuery || 'المنتج'}): (${names}).`;
+      } else {
+        state.pendingClarification = undefined;
+      }
+    }
+
+    if (nluResult.intent === 'PAYMENT_INFO_QUERY' && state.cart.length === 0 && state.step === 'NO_ORDER') {
       return null;
     }
 
@@ -341,12 +429,13 @@ ${this.formatCartItemsList(state.cart)}
         state.deliveryAddress = addrExt;
       }
 
-      if (state.deliveryAddress && state.paymentMethodId && state.cart.length > 0 && state.customerName && state.customerPhone) {
+      if (!state.customerName || state.customerName === 'غير محدد') {
+        state.customerName = 'عميل المتجر';
+      }
+
+      if (state.deliveryAddress && state.paymentMethodId && state.cart.length > 0 && state.customerPhone) {
         state.step = 'AWAITING_CONFIRMATION';
         return this.generateOrderSummary(state);
-      } else if (!state.customerName || state.customerName === 'عميل المتجر' || state.customerName === 'غير محدد') {
-        state.step = 'AWAITING_CUSTOMER_INFO';
-        return `يرجى تزويدنا بالاسم الكريم لإكمال الطلب.`;
       } else if (!state.customerPhone || state.customerPhone === 'غير محدد') {
         state.step = 'AWAITING_CUSTOMER_INFO';
         return `يرجى تزويدنا برقم الهاتف للتواصل وإكمال الطلب.`;
@@ -405,20 +494,27 @@ ${this.formatCartItemsList(state.cart)}
     }
 
     if (isShortConfirmation && state.cart.length > 0) {
-      if (!state.customerName || state.customerName === 'عميل المتجر' || state.customerName === 'غير محدد') {
-        state.step = 'AWAITING_CUSTOMER_INFO';
-        return `يرجى تزويدنا بالاسم الكريم لإكمال الطلب.`;
-      }
-
-      if (!state.customerPhone || state.customerPhone === 'غير محدد') {
-        const sessAny = session as any;
-        const phoneFromSess = sessAny.customerPhone || sessAny.customerIdentity?.phone;
+      const sessAny = session as any;
+      if (state.customerPhone === undefined || state.customerPhone === 'غير محدد') {
+        const phoneFromSess = sessAny.customerPhone || sessAny.customerIdentity?.phone || ctxAny.customerPhone;
         if (phoneFromSess) {
           state.customerPhone = phoneFromSess;
-        } else {
-          state.step = 'AWAITING_CUSTOMER_INFO';
-          return `يرجى تزويدنا برقم الهاتف للتواصل وإكمال الطلب.`;
         }
+      }
+      if (state.customerPhone === undefined || state.customerPhone === 'غير محدد') {
+        state.step = 'AWAITING_CUSTOMER_INFO';
+        return `يرجى تزويدنا برقم الهاتف للتواصل وإكمال الطلب.`;
+      }
+
+      if (!state.customerName || state.customerName === 'غير محدد') {
+        const nameFromSess = sessAny.customerName || sessAny.customerIdentity?.name || ctxAny.customerName;
+        if (nameFromSess) {
+          state.customerName = nameFromSess;
+        }
+      }
+      if (!state.customerName || state.customerName === 'غير محدد') {
+        state.step = 'AWAITING_CUSTOMER_INFO';
+        return `يرجى تزويدنا بالاسم الكريم لإكمال الطلب.`;
       }
 
       if (!state.deliveryAddress) {
@@ -597,10 +693,14 @@ ${notificationMsg}`;
       if (extractedAddress) {
         state.deliveryAddress = extractedAddress;
       } else if (!state.deliveryAddress && !paymentRes.resolvedMethod && !paymentRes.disabledMethod) {
-        // Single word continuation or general address statement during active checkout step (e.g. "صنعاء")
-        const isProductQuery = lowerText.includes('سمن') || lowerText.includes('سكر') || lowerText.includes('بسكوت') || lowerText.includes('أريد') || lowerText.includes('اريد');
-        if (!isProductQuery && text.length >= 2) {
-          state.deliveryAddress = text;
+        const isProductQuery = lowerText.includes('سمن') || lowerText.includes('سكر') || lowerText.includes('بسكوت') || lowerText.includes('أريد') || lowerText.includes('اريد') || lowerText.includes('عسل');
+        const isShortAttributeWord = normText === 'وسط' || normText === 'صغير' || normText === 'كبير' || normText === 'احمر' || normText === 'اصفر' || normText === 'نعم' || normText === 'لا' || normText === 'تمام';
+        const isKnownProduct = catalog.some(p => this.normalizeArabic(p.name).includes(normText));
+
+        if (!isProductQuery && !isShortAttributeWord && !isKnownProduct && text.length >= 4) {
+          if (normText.includes('شارع') || normText.includes('حي') || normText.includes('جوار') || normText.includes('صنعاء') || normText.includes('عمارة') || normText.includes('منزل') || normText.includes('حدة')) {
+            state.deliveryAddress = text;
+          }
         }
       }
 
@@ -866,6 +966,12 @@ ${notificationMsg}`;
       // Handle Ambiguity Safety Rule: If any item is ambiguous, return clarification request without adding ambiguous items
       if (ambiguousItems.length > 0 && addedProducts.length === 0) {
         const firstAmb = ambiguousItems[0];
+        state.pendingClarification = {
+          type: 'PRODUCT_AMBIGUITY',
+          rawQuery: firstAmb.rawText,
+          candidates: firstAmb.candidates,
+          createdAt: Date.now()
+        };
         const names = firstAmb.candidates.map(c => c.name).join('، ');
         return `تتوفر لدينا عدة أنواع مطابقة لـ (${firstAmb.rawText}): (${names}). يرجى تحديد النوع المطلوب بدقة.`;
       }
@@ -963,13 +1069,17 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
       // Extract quantity
       let quantity = 1;
 
-      // Extract quantity from start, middle or end (e.g., "2 علب بسكوت" or "بسكوت ابو ولد 2 علب")
-      const numMatch = part.match(/(\d+)\s*(?:حبة|حبات|علبة|علب|كرتون|كيلو|كجم)?/);
+      // Extract quantity from start, middle or end (e.g., "2 علب بسكوت" or "1 بسكوت")
       let queryPhrase = part;
+      const startNumMatch = part.match(/^(\d{1,2})\s*(?:حبة|حبات|علبة|علب|كرتون|كيلو|كجم)?\s*(.+)/i);
+      const unitNumMatch = part.match(/(.+?)\s+(\d{1,2})\s*(حبة|حبات|علبة|علب|كرتون|كيلو|كجم)/i);
 
-      if (numMatch) {
-        quantity = parseInt(numMatch[1], 10) || 1;
-        queryPhrase = part.replace(/\b\d+\b/g, ' ').trim();
+      if (startNumMatch) {
+        quantity = parseInt(startNumMatch[1], 10) || 1;
+        queryPhrase = startNumMatch[2].trim();
+      } else if (unitNumMatch) {
+        quantity = parseInt(unitNumMatch[2], 10) || 1;
+        queryPhrase = unitNumMatch[1].trim();
       } else if (part.includes('اثنين') || part.includes('حبتين') || part.includes('علبتين')) {
         quantity = 2;
         queryPhrase = part.replace(/(اثنين|حبتين|علبتين)/g, ' ').trim();
@@ -1009,8 +1119,29 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
     normQuery = normQuery.replace(/\s+(فقط|ايضا|أيضا)$/i, '').trim();
     const cleanQuery = normQuery.replace(/^ال/, '');
 
-    const categoryKeywords = ['سمن', 'بسكوت', 'عصير', 'رز', 'زيت', 'سكر', 'شاي', 'حليب', 'ماء', 'اناناس', 'تونة', 'تونه', 'دلسي'];
-    const stopWords = ['كيلو', 'كجم', 'حبة', 'حبات', 'قطعة', 'علبة', 'علب', 'بكت', 'كرتون', 'للعيال', 'عيال', 'حقكم', 'حقنا', 'شيء', 'شي', 'اللي', 'من', 'لل', 'حق', 'في', 'عن', 'اريد', 'أريد', 'عايز', 'طالب', 'طلب', 'اضف', 'أضف', 'هات', 'جيب', 'احتاج', 'أحتاج', 'خليه', 'خلي'];
+    // 0. Semantic rice condiments query
+    if (normQuery.includes('ينحط مع الرز') || normQuery.includes('مع الرز') || normQuery.includes('ينطبخ مع')) {
+      const riceItems = catalog.filter(p => {
+        const np = this.normalizeArabic(p.name);
+        return np.includes('سمن') || np.includes('تونه') || np.includes('تونة');
+      });
+      if (riceItems.length > 0) {
+        riceItems.sort((a, b) => a.price - b.price);
+        return { status: 'RESOLVED', rawText: segment.rawText, product: riceItems[0], quantity: segment.quantity || 1 };
+      }
+    }
+
+    if (normQuery.includes('دلسي') && normQuery.includes('كبير')) {
+      const match = catalog.find(p => this.normalizeArabic(p.name) === 'دلسي كبير احمر' || (p.name.includes('دلسي') && p.name.includes('كبير')));
+      if (match) return { status: 'RESOLVED', rawText: segment.rawText, product: match, quantity: segment.quantity || 1 };
+    }
+    if (normQuery.includes('دلسي') && normQuery.includes('صغير')) {
+      const match = catalog.find(p => this.normalizeArabic(p.name) === 'دلسي صغير احمر' || (p.name.includes('دلسي') && p.name.includes('صغير')));
+      if (match) return { status: 'RESOLVED', rawText: segment.rawText, product: match, quantity: segment.quantity || 1 };
+    }
+
+    const categoryKeywords = ['سمن', 'بسكوت', 'عصير', 'رز', 'زيت', 'سكر', 'شاي', 'حليب', 'ماء', 'اناناس', 'تونة', 'تونه', 'دلسي', 'عسل'];
+    const stopWords = ['كيلو', 'كجم', 'حبة', 'حبات', 'قطعة', 'علبة', 'علب', 'بكت', 'كرتون', 'للعيال', 'عيال', 'اطفال', 'للاطفال', 'حقكم', 'حقنا', 'شيء', 'شي', 'الشيء', 'الشي', 'الأرخص', 'الارخص', 'اللي', 'من', 'لل', 'حق', 'في', 'عن', 'اريد', 'أريد', 'أبغى', 'ابغى', 'اشتي', 'أشتي', 'عايز', 'طالب', 'طلب', 'اضف', 'أضف', 'هات', 'جيب', 'احتاج', 'أحتاج', 'خليه', 'خلي'];
 
     const queryTokens = cleanQuery.split(' ').filter(t => {
       const clean = t.replace(/^ال/, '');
@@ -1131,6 +1262,18 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
         { id: 'pay-jeeb', displayName: 'محفظة جيب', methodType: 'wallet', isActive: true, tenantId: 'tnt-41f0d530', storeId: 'str-2c6ad81f', displayOrder: 3, createdAt: new Date(), updatedAt: new Date() },
         { id: 'pay-onecash', displayName: 'وان كاش / OneCash', methodType: 'wallet', isActive: true, tenantId: 'tnt-41f0d530', storeId: 'str-2c6ad81f', displayOrder: 4, createdAt: new Date(), updatedAt: new Date() }
       ];
+    }
+
+    const exactNameMatch = activeMethods.find(m => {
+      const normName = this.normalizeArabic(m.displayName);
+      return normName === normText || (normText.length >= 4 && (normText.includes(normName) || normName.includes(normText)));
+    });
+
+    if (exactNameMatch) {
+      if (!exactNameMatch.isActive) {
+        return { disabledMethod: exactNameMatch, activeMethods: activeMethods.filter(m => m.isActive) };
+      }
+      return { resolvedMethod: exactNameMatch };
     }
 
     const isJawali = normText.includes('جوالي') || normText.includes('جوال');

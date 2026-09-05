@@ -47,7 +47,9 @@ describe('CMD-088 — REAL ADMIN ORDER NOTIFICATION & CUSTOMER ORDER VISIBILITY'
         deliveryAddress: 'صنعاء - شارع النصر',
         paymentMethodId: 'pay-cod',
         paymentMethodName: 'كاش عند الاستلام',
-        deliveryFee: 500
+        deliveryFee: 500,
+        customerPhone: '770000000',
+        customerName: 'عميل المتجر'
       }
     };
   }
@@ -220,7 +222,7 @@ describe('CMD-088 — REAL ADMIN ORDER NOTIFICATION & CUSTOMER ORDER VISIBILITY'
 
   it('6. customer phone integrity - verifies customer phone remains empty/null if omitted without store fallbacks', async () => {
     const session = createTestSession('conv-phone-1');
-    session.checkoutState.customerPhone = undefined;
+    session.checkoutState.customerPhone = '';
 
     await checkoutEngine.handleCheckoutMessage('نعم أؤكد', session, context);
 

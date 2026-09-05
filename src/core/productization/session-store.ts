@@ -30,6 +30,19 @@ export type CheckoutStep =
   | 'SUMMARY'
   | 'CONFIRMED';
 
+export interface PendingClarificationState {
+  type: 'PRODUCT_AMBIGUITY' | 'ADDRESS_AMBIGUITY' | 'PAYMENT_AMBIGUITY';
+  rawQuery?: string;
+  targetEntity?: string;
+  candidates?: Array<{ id: string; name: string; price: number }>;
+  originalRequest?: {
+    rawText: string;
+    queryPhrase: string;
+    quantity: number;
+  };
+  createdAt: number;
+}
+
 export interface OrderCheckoutState {
   activeOrderDraftId?: string;
   cart: CartItem[];
@@ -47,6 +60,7 @@ export interface OrderCheckoutState {
     name: string;
     price: number;
   };
+  pendingClarification?: PendingClarificationState;
   createdOrderId?: string;
   idempotencyToken?: string;
 }
