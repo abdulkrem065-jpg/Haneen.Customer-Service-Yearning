@@ -527,17 +527,37 @@ export class UniversalLanguageUnderstandingProvider implements ILanguageUndersta
         .replace(/(?:^|\s+)(?:أريد|اريد|اشتي|أشتي|اشتري|أشتري|بدنا|طلب|حط|أضف|اضف|ضيف|أبي|ابي|أبغى|ابغى|هات|اعطني|أعطني)(?=\s+|$)/gi, ' ')
         .replace(/(?:^|\s+)(?:مرحبا|اهلين|أهلين|سلام)(?=\s+|$)/gi, ' ')
         .replace(/\b\d+\b/g, ' ')
-        .replace(/(?:^|\s+)(?:حبة|حبات|علبة|علب|بكت|كرتون|من|حقكم|حق|اللي)(?=\s+|$)/gi, ' ')
+        .replace(/(?:^|\s+)(?:حبة|حبه|حبات|علبة|علبه|علب|بكت|كرتون|من|حقكم|حق|اللي)(?=\s+|$)/gi, ' ')
+        .replace(/\bولسي\b/g, 'دلسي')
+        .replace(/\bلسي\b/g, 'دلسي')
         .replace(/\s+/g, ' ')
         .trim();
 
       if (!queryPhrase) queryPhrase = part;
 
+      let size: string | undefined;
+      if (part.includes('وسط')) size = 'وسط';
+      else if (part.includes('صغير') || part.includes('صغيرة')) size = 'صغير';
+      else if (part.includes('كبير') || part.includes('كبيرة')) size = 'كبير';
+
+      let color: string | undefined;
+      if (part.includes('احمر') || part.includes('أحمر') || part.includes('حمراء')) color = 'احمر';
+      else if (part.includes('اصفر') || part.includes('أصفر') || part.includes('صفراء')) color = 'اصفر';
+
+      let category: string | undefined;
+      if (part.includes('عصير')) category = 'عصير';
+      else if (part.includes('عسل')) category = 'عسل';
+      else if (part.includes('سمن')) category = 'سمن';
+      else if (part.includes('بسكوت')) category = 'بسكوت';
+
       requests.push({
         rawText: part,
         queryPhrase,
         quantity,
-        unit
+        unit,
+        size,
+        color,
+        category
       });
     }
 

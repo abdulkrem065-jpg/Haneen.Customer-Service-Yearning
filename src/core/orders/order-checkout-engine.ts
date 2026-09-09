@@ -380,9 +380,12 @@ ${this.formatCartItemsList(state.cart)}
     }
 
     // --- 3. Customer Identity Capture (Name & Phone Number Parsing) ---
+    const confirmationKeywords = ['نعم', 'أؤكد', 'اوكد', 'تأكيد', 'تاكيد', 'موافق', 'تمام', 'جهز', 'ارسل', 'أرسل'];
+    const isConfirmationPhrase = confirmationKeywords.some(k => normText.includes(k)) || nluResult.intent === 'CONFIRMATION';
+
     const phoneMatch = this.extractYemenPhone(text);
     const hasNameLikeText = text.replace(/[\d\+\-\s]/g, '').length >= 2;
-    const isExplicitIdentity = (
+    const isExplicitIdentity = !isConfirmationPhrase && (
       lowerText.includes('الاسم') ||
       lowerText.includes('اسمي') ||
       lowerText.includes('الهاتف') ||
@@ -411,7 +414,8 @@ ${this.formatCartItemsList(state.cart)}
           .replace(/طريقة الدفع.*/i, '')
           .replace(/\s+و(?:ال)?\s*$/i, '')
           .trim();
-        if (cleanedName.length >= 2 && !cleanedName.includes('شارع') && !cleanedName.includes('حي') && !cleanedName.includes('صنعاء')) {
+        const containsConfirm = confirmationKeywords.some(k => this.normalizeArabic(cleanedName).includes(k));
+        if (cleanedName.length >= 2 && !containsConfirm && !cleanedName.includes('شارع') && !cleanedName.includes('حي') && !cleanedName.includes('صنعاء')) {
           name = cleanedName;
         }
       }
@@ -429,16 +433,15 @@ ${this.formatCartItemsList(state.cart)}
         state.deliveryAddress = addrExt;
       }
 
-      if (!state.customerName || state.customerName === 'غير محدد') {
-        state.customerName = 'عميل المتجر';
-      }
-
-      if (state.deliveryAddress && state.paymentMethodId && state.cart.length > 0 && state.customerPhone) {
+      if (state.deliveryAddress && state.paymentMethodId && state.cart.length > 0 && state.customerPhone && state.customerName && state.customerName !== 'غير محدد' && state.customerName !== 'عميل المتجر') {
         state.step = 'AWAITING_CONFIRMATION';
         return this.generateOrderSummary(state);
       } else if (!state.customerPhone || state.customerPhone === 'غير محدد') {
         state.step = 'AWAITING_CUSTOMER_INFO';
         return `يرجى تزويدنا برقم الهاتف للتواصل وإكمال الطلب.`;
+      } else if (!state.customerName || state.customerName === 'غير محدد' || state.customerName === 'عميل المتجر') {
+        state.step = 'AWAITING_CUSTOMER_INFO';
+        return `يرجى تزويدنا بالاسم الكريم لإكمال الطلب.`;
       } else {
         state.step = 'AWAITING_ADDRESS_AND_PAYMENT';
         const phoneText = phone ? `رقم الهاتف (${phone}).` : '';
@@ -824,15 +827,16 @@ ${notificationMsg}`;
     }
 
     // --- 7.2 PURCHASE INTENT, RECONCILIATION & CART MUTATION ---
-    const isReconcile = this.isReconcilePhrase(text);
-    const isPurchaseTrigger = isExplicitPurchaseVerb ||
-      lowerText.includes('كيلو') ||
-      lowerText.includes('سمن') ||
-      lowerText.includes('بسكوت') ||
-      lowerText.includes('سكر') ||
-      lowerText.includes('تونة') ||
-      lowerText.includes('تونه') ||
-      lowerText.includes('دلسي') ||
+    const isReconcile = this.isReconcilePhrase(text) || nluResult.intent === 'RECONCILE_CART' || nluResult.cartOperation === 'RECONCILE';
+    const isPurchaseTrigger = nluResult.intent === 'PURCHASE' ||
+      nluResult.intent === 'RECONCILE_CART' ||
+      nluResult.intent === 'REPLACE_ITEM' ||
+      nluResult.intent === 'QUANTITY_CHANGE' ||
+      nluResult.intent === 'REMOVE_ITEM' ||
+      nluResult.cartOperation === 'ADD' ||
+      nluResult.cartOperation === 'RECONCILE' ||
+      (nluResult.productRequests && nluResult.productRequests.length > 0) ||
+      isExplicitPurchaseVerb ||
       isReconcile;
 
     if (isPurchaseTrigger && !isQuestionOrInquiry) {
@@ -945,7 +949,17 @@ ${notificationMsg}`;
         ? text.replace(/(?:ركز على الطلب|هذا هو الطلب|الطلب النهائي|أريد الطلب كالتالي|اريد الطلب كالتالي|عدل الطلب|عدّل الطلب|تعديل الطلب|الطلب يكون|الطلب هو|تصحيح الطلب)\s*(?:إلى|الي|بـ|ب)?[\s:]*/gi, '').trim()
         : text;
 
-      const segments = this.splitUserTextIntoItemPhrases(cleanedInput || text);
+      let segments: ItemSegment[] = [];
+      if (nluResult.productRequests && nluResult.productRequests.length > 0) {
+        segments = nluResult.productRequests.map(pr => ({
+          rawText: pr.rawText || pr.queryPhrase,
+          queryPhrase: pr.queryPhrase,
+          normalizedQuery: this.normalizeArabic(pr.queryPhrase || pr.rawText),
+          quantity: pr.quantity || 1
+        }));
+      } else {
+        segments = this.splitUserTextIntoItemPhrases(cleanedInput || text);
+      }
       if (segments.length === 0) return null;
 
       const addedProducts: Array<{ product: Product; quantity: number }> = [];
@@ -963,8 +977,8 @@ ${notificationMsg}`;
         }
       }
 
-      // Handle Ambiguity Safety Rule: If any item is ambiguous, return clarification request without adding ambiguous items
-      if (ambiguousItems.length > 0 && addedProducts.length === 0) {
+      // Handle Ambiguity Safety Rule: If any item is ambiguous, store pendingClarification
+      if (ambiguousItems.length > 0) {
         const firstAmb = ambiguousItems[0];
         state.pendingClarification = {
           type: 'PRODUCT_AMBIGUITY',
@@ -972,6 +986,10 @@ ${notificationMsg}`;
           candidates: firstAmb.candidates,
           createdAt: Date.now()
         };
+      }
+
+      if (ambiguousItems.length > 0 && addedProducts.length === 0) {
+        const firstAmb = ambiguousItems[0];
         const names = firstAmb.candidates.map(c => c.name).join('، ');
         return `تتوفر لدينا عدة أنواع مطابقة لـ (${firstAmb.rawText}): (${names}). يرجى تحديد النوع المطلوب بدقة.`;
       }
@@ -1043,6 +1061,7 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
       .replace(/ئ/g, 'ي')
       .replace(/ة/g, 'ه')
       .replace(/ى/g, 'ي')
+      .replace(/[\(\)]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -1131,11 +1150,11 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
       }
     }
 
-    if (normQuery.includes('دلسي') && normQuery.includes('كبير')) {
+    if ((normQuery.includes('دلسي') || normQuery.includes('لسي')) && normQuery.includes('كبير')) {
       const match = catalog.find(p => this.normalizeArabic(p.name) === 'دلسي كبير احمر' || (p.name.includes('دلسي') && p.name.includes('كبير')));
       if (match) return { status: 'RESOLVED', rawText: segment.rawText, product: match, quantity: segment.quantity || 1 };
     }
-    if (normQuery.includes('دلسي') && normQuery.includes('صغير')) {
+    if ((normQuery.includes('دلسي') || normQuery.includes('لسي')) && normQuery.includes('صغير')) {
       const match = catalog.find(p => this.normalizeArabic(p.name) === 'دلسي صغير احمر' || (p.name.includes('دلسي') && p.name.includes('صغير')));
       if (match) return { status: 'RESOLVED', rawText: segment.rawText, product: match, quantity: segment.quantity || 1 };
     }

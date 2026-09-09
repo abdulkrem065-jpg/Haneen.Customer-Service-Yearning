@@ -64,12 +64,16 @@ export class BusinessResolver {
     }
 
     // 3. Token-based matching against catalog items
-    const stopWords = ['أريد', 'اريد', 'اشتي', 'أشتي', 'حقكم', 'حق', 'من', 'علبة', 'علب', 'حبة', 'حبات', 'كيلو', 'كجم', 'بكت', 'كرتون', 'الشيء', 'الارخص', 'اللي', 'هل', 'عندكم', 'موجود'];
+    const stopWords = ['أريد', 'اريد', 'اشتي', 'أشتي', 'حقكم', 'حق', 'من', 'علبة', 'علبه', 'علب', 'حبة', 'حبه', 'وحبة', 'وحبه', 'حبات', 'كيلو', 'كجم', 'بكت', 'كرتون', 'الشيء', 'الارخص', 'اللي', 'هل', 'عندكم', 'موجود'];
     const normCleanQuery = normQuery.replace(/^ال/, '');
 
     const queryTokens = normQuery
       .split(/\s+/)
-      .map(t => t.replace(/^ال/, ''))
+      .map(t => {
+        let clean = t.replace(/^ال/, '');
+        if (clean === 'ولسي' || clean === 'لسي') clean = 'دلسي';
+        return clean;
+      })
       .filter(t => t.length >= 2 && !stopWords.includes(t));
 
     if (queryTokens.length > 0) {
