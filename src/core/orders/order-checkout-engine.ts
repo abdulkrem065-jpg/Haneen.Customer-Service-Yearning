@@ -207,6 +207,7 @@ export class OrderCheckoutEngine {
     }
 
     const state = session.checkoutState;
+
     const ctxAny = context as any;
     if (!state.customerPhone && ctxAny.customerPhone) state.customerPhone = ctxAny.customerPhone;
     if (!state.customerName && ctxAny.customerName && ctxAny.customerName !== 'عميل المتجر') state.customerName = ctxAny.customerName;
@@ -224,7 +225,9 @@ export class OrderCheckoutEngine {
       paymentMethods
     });
 
-    console.log(`[OrderCheckoutEngine] Production NLU Trace: conv=${session.conversationId}, intent=${nluResult.intent}, conf=${nluResult.confidence}, step=${state.step}, cartCount=${state.cart.length}`);
+    state.currentIntent = nluResult.intent;
+
+    console.log(`[OrderCheckoutEngine] Context Trace: conv=${session.conversationId}, intent=${nluResult.intent}, step=${state.step}, pending=${!!state.pendingClarification}, lastResultSet=${state.lastResultSet?.length || 0}`);
 
     // --- 0. Human Handoff Intent ---
     if (nluResult.intent === 'HUMAN_HANDOFF' || normText.includes('موظف بشري')) {
@@ -244,30 +247,41 @@ export class OrderCheckoutEngine {
       return 'تم تحويلك إلى الدعم البشري. سيتواصل معك أحد ممثلي الخدمة قريباً.';
     }
 
-    // --- 0.1 Pending Clarification Resolution (Highest Priority) ---
+    // --- 0.1 Pending Clarification Resolution (Context Compatibility Enforcement) ---
     if (state.pendingClarification && state.pendingClarification.type === 'PRODUCT_AMBIGUITY') {
       const candidates = state.pendingClarification.candidates || [];
       const normInput = this.normalizeArabic(text);
 
       let resolvedCandidate: Product | undefined;
-      for (const cand of candidates) {
-        const candNorm = this.normalizeArabic(cand.name);
-        if (candNorm.includes(normInput) || normInput.includes(candNorm) || normInput === candNorm.replace(/^ال/, '')) {
-          resolvedCandidate = catalog.find(p => p.id === cand.id) || {
-            id: cand.id,
-            name: cand.name,
-            price: cand.price,
-            inStock: true,
-            tenantId: context.tenantId,
-            storeId: context.storeId,
-            currency: 'YER',
-            createdAt: new Date(),
-            updatedAt: new Date()
-          };
-          break;
+
+      // 0.1.1 Check Contextual Ordinals / Demonstratives
+      if (nluResult.isOrdinalReference || normInput.includes('الاول') || normInput.includes('الأول') || normInput.includes('الثاني') || normInput.includes('الأخير')) {
+        const pool = candidates.map(c => catalog.find(p => p.id === c.id) || { id: c.id, name: c.name, price: c.price, inStock: true } as Product);
+        resolvedCandidate = BusinessResolver.resolveContextualReference(text, pool);
+      }
+
+      // 0.1.2 Check Candidate Name & Attribute Match
+      if (!resolvedCandidate) {
+        for (const cand of candidates) {
+          const candNorm = this.normalizeArabic(cand.name);
+          if (candNorm.includes(normInput) || normInput.includes(candNorm) || normInput === candNorm.replace(/^ال/, '')) {
+            resolvedCandidate = catalog.find(p => p.id === cand.id) || {
+              id: cand.id,
+              name: cand.name,
+              price: cand.price,
+              inStock: true,
+              tenantId: context.tenantId,
+              storeId: context.storeId,
+              currency: 'YER',
+              createdAt: new Date(),
+              updatedAt: new Date()
+            };
+            break;
+          }
         }
       }
 
+      // 0.1.3 BusinessResolver Semantic Scoring
       if (!resolvedCandidate) {
         const bRes = BusinessResolver.resolveSingleProduct(
           { rawText: text, queryPhrase: text, quantity: state.pendingClarification.originalRequest?.quantity || 1 },
@@ -292,6 +306,7 @@ export class OrderCheckoutEngine {
         const qty = state.pendingClarification.originalRequest?.quantity || 1;
         state.pendingClarification = undefined;
         this.addItemToCart(state, resolvedCandidate.id, resolvedCandidate.name, resolvedCandidate.price, qty);
+        state.lastResolvedProducts = [{ id: resolvedCandidate.id, name: resolvedCandidate.name, price: resolvedCandidate.price }];
         if (!state.activeOrderDraftId) {
           state.activeOrderDraftId = `draft-${Date.now()}`;
         }
@@ -303,11 +318,80 @@ export class OrderCheckoutEngine {
           state.step = 'AWAITING_ADDRESS_AND_PAYMENT';
           return `تمت إضافة (${resolvedCandidate.name}) (عدد ${qty}) إلى طلبك بنجاح بسعر ${resolvedCandidate.price} YER. مجموع المنتجات: ${state.subtotal} YER.\n\nيرجى تزويدنا بعنوان التوصيل وطريقة الدفع لإكمال الطلب.`;
         }
+      }
+
+      // Check context compatibility: If message expresses explicit new intent or question, override pending clarification!
+      const isExplicitNewIntent = (
+        nluResult.intent === 'CATEGORY_QUERY' ||
+        nluResult.intent === 'AVAILABILITY_QUERY' ||
+        nluResult.intent === 'PRICE_QUERY' ||
+        nluResult.intent === 'RECOMMENDATION_SEARCH' ||
+        (nluResult.intent as string) === 'HUMAN_HANDOFF' ||
+        normInput.includes('انواع') ||
+        normInput.includes('أنواع') ||
+        normInput.includes('غير')
+      );
+
+      if (isExplicitNewIntent) {
+        state.pendingClarification = undefined;
       } else if (!this.isReconcilePhrase(text) && !text.match(/^(?:احذف|الغِ|الغ|إلغاء|حذف|شيل)/i) && !text.includes('موظف بشري')) {
         const names = candidates.map(c => c.name).join('، ');
         return `يرجى اختيار أحد الخيارات المتاحة لـ (${state.pendingClarification.rawQuery || 'المنتج'}): (${names}).`;
       } else {
         state.pendingClarification = undefined;
+      }
+    }
+
+    // --- 0.2 Category Query & Category Availability Handling ---
+    const targetCategory = nluResult.targetCategory || nluResult.category;
+    const isCategoryQuery = nluResult.intent === 'CATEGORY_QUERY' ||
+      (nluResult.intent === 'AVAILABILITY_QUERY' && targetCategory && (nluResult.productRequests.length === 0 || nluResult.productRequests[0].queryPhrase === targetCategory));
+
+    if (isCategoryQuery || (nluResult.intent === 'AVAILABILITY_QUERY' && normText.includes('انواع'))) {
+      const categoryName = targetCategory || (normText.includes('عسل') ? 'عسل' : normText.includes('سمن') ? 'سمن' : normText.includes('بسكوت') ? 'بسكوت' : normText.includes('عصير') ? 'عصير' : normText.includes('زيت') ? 'زيت' : undefined);
+
+      let categoryProducts: Product[] = [];
+      if (categoryName) {
+        categoryProducts = catalog.filter(p => this.normalizeArabic(p.name).includes(categoryName));
+      } else {
+        categoryProducts = catalog.slice(0, 10);
+      }
+
+      if (categoryProducts.length > 0) {
+        state.lastResultSet = categoryProducts.map(p => ({ id: p.id, name: p.name, price: p.price, inStock: p.inStock !== false }));
+        const listText = categoryProducts.map(p => `- ${p.name}: ${p.price} YER (${p.inStock !== false ? 'متوفر' : 'غير متوفر'})`).join('\n');
+        return `إليك المنتجات المتاحة لدينا لـ (${categoryName || 'المنتجات'}):\n${listText}\n\nأيها ترغب في طلبه؟`;
+      } else if (categoryName) {
+        return `عذراً، هذا المنتَج/النوع غير متوفر حالياً في متجر الذيباني.`;
+      }
+    }
+
+    // --- 0.3 Contextual Price Query (against lastResultSet) ---
+    if (nluResult.intent === 'PRICE_QUERY' && (nluResult.contextReference || nluResult.productRequests.length === 0 || normText.includes('لكل نوع') || normText.includes('سعرهم'))) {
+      if (state.lastResultSet && state.lastResultSet.length > 0) {
+        const listText = state.lastResultSet.map(p => `- ${p.name}: ${p.price} YER`).join('\n');
+        return `أسعار المنتجات المتاحة لدينا:\n${listText}`;
+      }
+    }
+
+    // --- 0.4 Ordinal / Demonstrative Contextual Reference ---
+    if ((nluResult.isOrdinalReference || nluResult.priceConstraint === 'CHEAPEST' || normText.includes('الأرخص') || normText.includes('الارخص')) && nluResult.intent !== 'PRICE_QUERY') {
+      const candidatePool: Product[] = state.lastResultSet?.map(r => catalog.find(p => p.id === r.id)!).filter(Boolean) || catalog;
+      const refProd = BusinessResolver.resolveContextualReference(text, candidatePool);
+      if (refProd) {
+        const qty = nluResult.quantity || 1;
+        this.addItemToCart(state, refProd.id, refProd.name, refProd.price, qty);
+        state.lastResolvedProducts = [{ id: refProd.id, name: refProd.name, price: refProd.price }];
+        if (!state.activeOrderDraftId) {
+          state.activeOrderDraftId = `draft-${Date.now()}`;
+        }
+        if (state.deliveryAddress && state.paymentMethodId && state.customerName && state.customerPhone) {
+          state.step = 'AWAITING_CONFIRMATION';
+          return this.generateOrderSummary(state);
+        } else {
+          state.step = 'AWAITING_ADDRESS_AND_PAYMENT';
+          return `تمت إضافة (${refProd.name}) (عدد ${qty}) إلى طلبك بنجاح بسعر ${refProd.price} YER. مجموع المنتجات: ${state.subtotal} YER.\n\nيرجى تزويدنا بعنوان التوصيل وطريقة الدفع لإكمال الطلب.`;
+        }
       }
     }
 

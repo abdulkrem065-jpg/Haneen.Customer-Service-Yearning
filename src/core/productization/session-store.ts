@@ -34,11 +34,13 @@ export interface PendingClarificationState {
   type: 'PRODUCT_AMBIGUITY' | 'ADDRESS_AMBIGUITY' | 'PAYMENT_AMBIGUITY';
   rawQuery?: string;
   targetEntity?: string;
-  candidates?: Array<{ id: string; name: string; price: number }>;
+  category?: string;
+  candidates?: Array<{ id: string; name: string; price: number; inStock?: boolean; tenantId?: string; storeId?: string; currency?: string; createdAt?: Date; updatedAt?: Date }>;
   originalRequest?: {
     rawText: string;
     queryPhrase: string;
     quantity: number;
+    category?: string;
   };
   createdAt: number;
 }
@@ -63,6 +65,13 @@ export interface OrderCheckoutState {
   pendingClarification?: PendingClarificationState;
   createdOrderId?: string;
   idempotencyToken?: string;
+
+  // CMD-105 Context Manager Extensions (No parallel memory architecture)
+  currentIntent?: string;
+  lastAssistantQuestion?: string;
+  lastResolvedProducts?: Array<{ id: string; name: string; price: number }>;
+  lastResultSet?: Array<{ id: string; name: string; price: number; inStock?: boolean }>;
+  lastUserProductReferences?: Array<{ id: string; name: string; price: number }>;
 }
 
 export interface ConversationSession {

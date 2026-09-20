@@ -7,6 +7,7 @@ export type UniversalIntentType =
   | 'PURCHASE'
   | 'PRICE_QUERY'
   | 'AVAILABILITY_QUERY'
+  | 'CATEGORY_QUERY'
   | 'RECOMMENDATION_SEARCH'
   | 'ADDRESS_PAYMENT_PROVIDE'
   | 'PHONE_PROVIDE'
@@ -47,6 +48,9 @@ export interface StructuredIntent {
   unit?: string;
   productDescription?: string;
   category?: string;
+  targetCategory?: string;
+  targetIndex?: number;
+  isOrdinalReference?: boolean;
   priceConstraint?: 'CHEAPEST' | 'EXPENSIVE' | 'EXACT' | 'UNDER_MAX';
   availabilityConstraint?: boolean;
   paymentMethodQuery?: string;
@@ -366,6 +370,75 @@ export class UniversalLanguageUnderstandingProvider implements ILanguageUndersta
       };
     }
 
+    // 7.6 Category Query & Availability for Categories
+    const categoryKeywords = ['عسل', 'سمن', 'بسكوت', 'عصير', 'رز', 'زيت', 'سكر', 'شاي', 'حليب', 'ماء', 'اناناس', 'تونة', 'تونه', 'دلسي'];
+    const matchedCategory = categoryKeywords.find(c => norm.includes(c));
+
+    if (
+      norm.includes('انواع') ||
+      norm.includes('أنواع') ||
+      norm.includes('ما هي الأنواع') ||
+      norm.includes('ماهي الانواع') ||
+      norm.includes('ما هي المنتجات')
+    ) {
+      return {
+        intent: 'CATEGORY_QUERY',
+        confidence: 0.98,
+        productRequests: [],
+        targetCategory: matchedCategory,
+        cartOperation: 'NONE'
+      };
+    }
+
+    // 7.7 Contextual Ordinals, Demonstratives & Cheaper Selection
+    const isContextualPriceQuery =
+      norm.includes('ماهي الاسعار لكل نوع') ||
+      norm.includes('ماهي الاسعار') ||
+      norm.includes('كم سعرهم') ||
+      norm.includes('كم سعر كل نوع') ||
+      norm.includes('ماهي الأسعار');
+
+    if (isContextualPriceQuery) {
+      return {
+        intent: 'PRICE_QUERY',
+        confidence: 0.98,
+        productRequests: [],
+        contextReference: true,
+        cartOperation: 'NONE'
+      };
+    }
+
+    let targetIndex: number | undefined;
+    let isOrdinalReference = false;
+    if (norm === 'الاول' || norm === 'الأول' || norm.includes('الاول') || norm.includes('الأول')) {
+      targetIndex = 0;
+      isOrdinalReference = true;
+    } else if (norm === 'الثاني' || norm.includes('الثاني')) {
+      targetIndex = 1;
+      isOrdinalReference = true;
+    } else if (norm === 'الثالث' || norm.includes('الثالث')) {
+      targetIndex = 2;
+      isOrdinalReference = true;
+    } else if (norm === 'الاخير' || norm === 'الأخير' || norm.includes('الاخير') || norm.includes('الأخير')) {
+      targetIndex = -1;
+      isOrdinalReference = true;
+    }
+
+    if (isOrdinalReference && targetIndex !== undefined) {
+      const isQtySet = norm.includes('خليه') || norm.includes('خلي') || norm.includes('اجعل');
+      const qtyVal = norm.includes('اثنين') || norm.includes('اثنان') || norm.includes('2') ? 2 : 1;
+      return {
+        intent: isQtySet ? 'QUANTITY_CHANGE' : 'PURCHASE',
+        confidence: 0.95,
+        productRequests: [],
+        targetIndex,
+        isOrdinalReference: true,
+        contextReference: true,
+        quantity: qtyVal,
+        cartOperation: isQtySet ? 'SET_QUANTITY' : 'ADD'
+      };
+    }
+
     // 8. Price Query vs Availability Query vs Purchase Intent
     const isQuestion =
       norm.includes('كم') ||
@@ -404,6 +477,8 @@ export class UniversalLanguageUnderstandingProvider implements ILanguageUndersta
           intent: 'PRICE_QUERY',
           confidence: 0.95,
           productRequests,
+          targetCategory: matchedCategory,
+          contextReference: productRequests.length === 0,
           cartOperation: 'NONE'
         };
       } else {
@@ -411,6 +486,7 @@ export class UniversalLanguageUnderstandingProvider implements ILanguageUndersta
           intent: 'AVAILABILITY_QUERY',
           confidence: 0.95,
           productRequests,
+          targetCategory: matchedCategory,
           cartOperation: 'NONE'
         };
       }
