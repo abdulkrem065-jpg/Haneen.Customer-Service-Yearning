@@ -12,6 +12,7 @@ import path from 'path';
 
 import { ChannelGateway } from './src/core/channels/gateway.js';
 import { WebAdapter, WebPayload } from './src/infrastructure/channels/web-adapter.js';
+import { WhatsAppAdapter } from './src/infrastructure/channels/whatsapp-adapter.js';
 import { DefaultContextResolver } from './src/infrastructure/channels/context-resolver.js';
 import { InMemoryIdempotencyService } from './src/infrastructure/channels/idempotency.js';
 import { AgentOrchestrator } from './src/core/orchestrator.js';
@@ -460,6 +461,53 @@ async function startServer() {
       res.status(200).json({ success: true, updated, unreadCount, count: notifier.getNotifications(context).length });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message || 'Failed to mark notification as read' });
+    }
+  });
+
+  // WhatsApp Webhook verification (GET)
+  app.get('/api/whatsapp/webhook', (req, res) => {
+    const mode = req.query['hub.mode'];
+    const token = req.query['hub.verify_token'];
+    const challenge = req.query['hub.challenge'];
+
+    const expectedToken = process.env.WHATSAPP_VERIFY_TOKEN || 'haneen_whatsapp_verify_token';
+
+    if (mode === 'subscribe' && token === expectedToken) {
+      res.status(200).send(challenge);
+    } else {
+      res.sendStatus(403);
+    }
+  });
+
+  // WhatsApp Webhook incoming messages (POST)
+  app.post('/api/whatsapp/webhook', async (req, res) => {
+    res.sendStatus(200);
+
+    try {
+      const messageObj = req.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0];
+      if (messageObj && messageObj.type === 'text' && messageObj.text?.body) {
+        const from = messageObj.from;
+        const text = messageObj.text.body;
+        const conversationId = 'wa_' + from;
+
+        const chatResponse = await haneenService.processMessage({
+          message: text,
+          conversationId,
+          clientIp: req.ip || '127.0.0.1'
+        });
+
+        if (chatResponse && chatResponse.message) {
+          const whatsappAdapter = new WhatsAppAdapter();
+          await whatsappAdapter.sendMessage({
+            messageId: `msg-out-${Date.now()}`,
+            conversationId,
+            text: chatResponse.message,
+            handoffToHuman: false
+          });
+        }
+      }
+    } catch (err: any) {
+      console.error('[WhatsApp Webhook] Error processing incoming webhook message:', err.message || err);
     }
   });
 

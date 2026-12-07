@@ -80,7 +80,41 @@ export class WhatsAppAdapter implements IChannelAdapter {
   }
 
   async sendMessage(message: OutgoingMessage): Promise<void> {
-    // In a real adapter, this would call the WhatsApp Cloud API POST /messages endpoint
     this.sentMessages.push(message);
+
+    const accessToken = process.env.WHATSAPP_ACCESS_TOKEN;
+    const phoneNumberId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+
+    if (accessToken && phoneNumberId) {
+      try {
+        const apiVersion = process.env.WHATSAPP_API_VERSION || 'v21.0';
+        const url = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
+        const payload = {
+          messaging_product: 'whatsapp',
+          to: message.conversationId.replace(/^wa_/, ''),
+          type: 'text',
+          text: {
+            preview_url: false,
+            body: message.text
+          }
+        };
+
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${accessToken}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        });
+
+        if (!response.ok) {
+          const errText = await response.text();
+          console.error(`[WhatsAppAdapter] Non-OK response from WhatsApp API (${response.status}):`, errText);
+        }
+      } catch (err: any) {
+        console.error('[WhatsAppAdapter] Error sending WhatsApp message:', err.message || err);
+      }
+    }
   }
 }
