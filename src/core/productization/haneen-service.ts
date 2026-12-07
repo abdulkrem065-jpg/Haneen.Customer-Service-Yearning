@@ -96,7 +96,7 @@ export class HaneenService implements IHaneenService {
     this.leadStore = leadStore || new InMemoryLeadStore();
     this.rateLimiter = rateLimiter || new ChatRateLimiter({ maxRequests: 30, windowMs: 60000 });
     this.identityStore = options?.identityStore || AgentIdentityStore.getInstance();
-    this.aiTimeoutMs = options?.aiTimeoutMs ?? 15000;
+    this.aiTimeoutMs = options?.aiTimeoutMs ?? 30000;
     this.sheetsTransport = options?.sheetsTransport || null;
     this.aiProvider = options?.aiProvider || null;
   }

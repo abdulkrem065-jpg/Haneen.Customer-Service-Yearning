@@ -395,8 +395,11 @@ export class OrderCheckoutEngine {
       }
     }
 
-    if (nluResult.intent === 'PAYMENT_INFO_QUERY' && state.cart.length === 0 && state.step === 'NO_ORDER') {
-      return null;
+    if (nluResult.intent === 'PAYMENT_INFO_QUERY') {
+      const methods = await this.loadPaymentMethods();
+      const activeMethods = methods.filter(m => m.isActive !== false);
+      const listText = activeMethods.map(m => `- ${m.displayName}${m.accountDetails ? ` (${m.accountDetails})` : ''}`).join('\n');
+      return `طرق الدفع المتاحة في متجر الذيباني:\n${listText}\n\nيمكنك اختيار طريقة الدفع المناسبة عند إتمام طلبك.`;
     }
 
     // --- 1. Order Status Queries & Tracking ("أين طلبي؟", "هل طلبي جاهز؟", "حالة الطلب", "ORD-...") ---
