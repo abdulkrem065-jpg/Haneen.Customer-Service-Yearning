@@ -169,6 +169,7 @@ async function startServer() {
     } catch (error: any) {
       if (error instanceof UnauthorizedDataAccessError) {
         logger.warn('Unauthorized context access rejected on /api/chat', { error: error.message });
+        await haneenService.logErrorToSheets('/api/chat', error.message || String(error), req.body?.conversationId || req.body?.sessionId || '', 'WARN');
         return res.status(403).json({
           error: error.message,
           verdict: 'BLOCKED',
@@ -178,6 +179,7 @@ async function startServer() {
 
       const agentName = AgentIdentityStore.getInstance().getIdentity().displayName;
       logger.error('Error processing web chat request', { error: error.message });
+      await haneenService.logErrorToSheets('/api/chat', error.message || String(error), req.body?.conversationId || req.body?.sessionId || '');
       res.status(200).json({
         conversationId: req.body?.conversationId || req.body?.sessionId || `conv-${Date.now()}`,
         message: `أهلاً بك في متجر الذيباني! أنا ${agentName}، الخدمة مشغولة حالياً بسبب كثرة الطلبات. يرجى إعادة المحاولة بعد لحظات.`,
@@ -508,6 +510,7 @@ async function startServer() {
       }
     } catch (err: any) {
       console.error('[WhatsApp Webhook] Error processing incoming webhook message:', err.message || err);
+      await haneenService.logErrorToSheets('/api/whatsapp/webhook', err.message || String(err), 'wa_' + (req.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.from || ''));
     }
   });
 

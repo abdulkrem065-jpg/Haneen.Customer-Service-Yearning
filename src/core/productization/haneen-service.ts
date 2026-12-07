@@ -121,6 +121,69 @@ export class HaneenService implements IHaneenService {
     return this.identityStore;
   }
 
+  private getSheetsTransport(): IGoogleSheetsTransport | null {
+    if (this.sheetsTransport) return this.sheetsTransport;
+    const clientEmail = process.env.GOOGLE_SHEETS_CLIENT_EMAIL;
+    const privateKey = process.env.GOOGLE_SHEETS_PRIVATE_KEY;
+    const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID || process.env.GOOGLE_SHEETS_ID;
+
+    if (clientEmail && privateKey && spreadsheetId === CANONICAL_SPREADSHEET_ID) {
+      try {
+        const auth = new GoogleServiceAccountAuth({ clientEmail, privateKey, spreadsheetId });
+        this.sheetsTransport = new SecureGoogleSheetsTransport(auth, { spreadsheetId });
+        return this.sheetsTransport;
+      } catch (err) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private async logConversationToSheets(conversationId: string, status: string, userText: string, replyText: string): Promise<void> {
+    try {
+      const transport = this.getSheetsTransport();
+      if (!transport) return;
+      const nowIso = new Date().toISOString();
+      const channel = conversationId.startsWith('wa_') ? 'WHATSAPP' : 'WEB';
+      await transport.addRow('conversations', [
+        conversationId,
+        CANONICAL_TENANT_ID,
+        CANONICAL_STORE_ID,
+        'cst-web-customer',
+        CANONICAL_AGENT_ID,
+        channel,
+        status,
+        nowIso,
+        nowIso,
+        userText,
+        replyText
+      ]);
+    } catch (err) {
+      // Non-blocking logging error
+    }
+  }
+
+  public async logErrorToSheets(source: string, errorMessage: string, conversationId = '', severity = 'ERROR'): Promise<void> {
+    try {
+      const transport = this.getSheetsTransport();
+      if (!transport) return;
+      const errorId = `err-${Date.now()}`;
+      const nowIso = new Date().toISOString();
+      await transport.addRow('error_logs', [
+        errorId,
+        CANONICAL_TENANT_ID,
+        CANONICAL_STORE_ID,
+        source,
+        errorMessage,
+        conversationId,
+        severity,
+        nowIso
+      ]);
+    } catch (err) {
+      // Non-blocking logging error
+    }
+  }
+
   public async processMessage(payload: ChatRequestPayload): Promise<ChatResponsePayload> {
     const startTime = Date.now();
     const {
@@ -238,6 +301,8 @@ export class HaneenService implements IHaneenService {
           durationMs: Date.now() - startTime
         });
 
+        await this.logConversationToSheets(conversationId, session.status, userText, confirmMsg);
+
         return {
           conversationId,
           message: confirmMsg,
@@ -300,6 +365,8 @@ export class HaneenService implements IHaneenService {
 
       this.logger.info('Human handoff requested', { conversationId, durationMs: Date.now() - startTime });
 
+      await this.logConversationToSheets(conversationId, session.status, userText, handoffMsg);
+
       return {
         conversationId,
         message: handoffMsg,
@@ -329,6 +396,7 @@ export class HaneenService implements IHaneenService {
       });
 
       this.sessionStore.updateSession(session);
+      await this.logConversationToSheets(conversationId, session.status, userText, checkoutResult);
 
       return {
         conversationId,
@@ -397,6 +465,8 @@ export class HaneenService implements IHaneenService {
         durationMs: Date.now() - startTime
       });
 
+      await this.logConversationToSheets(conversationId, session.status, userText, agentText);
+
       return {
         conversationId,
         message: agentText,
@@ -410,6 +480,7 @@ export class HaneenService implements IHaneenService {
         conversationId,
         error: err.message
       });
+      await this.logErrorToSheets('HaneenService.processMessage', err.message || String(err), conversationId);
 
       const fallbackText = `عذراً، الخدمة مشغولة حالياً. جرّب معي بعد لحظات.`;
 
@@ -419,6 +490,8 @@ export class HaneenService implements IHaneenService {
         sender: 'AGENT',
         timestamp: new Date()
       });
+
+      await this.logConversationToSheets(conversationId, session.status, userText, fallbackText);
 
       return {
         conversationId,
@@ -687,17 +760,7 @@ ${categoriesSummary}
     return policy;
   }
 
-  private getSheetsTransport(): IGoogleSheetsTransport | null {
-    if (this.sheetsTransport) return this.sheetsTransport;
-    const clientEmail = process.env.GOOGLE_SHEETS_CLIENT_EMAIL;
-    const privateKey = process.env.GOOGLE_SHEETS_PRIVATE_KEY;
-    const spreadsheetId = process.env.GOOGLE_SHEETS_SPREADSHEET_ID || process.env.GOOGLE_SHEETS_ID;
-    if (clientEmail && privateKey && spreadsheetId === CANONICAL_SPREADSHEET_ID) {
-      const auth = new GoogleServiceAccountAuth({ clientEmail, privateKey, spreadsheetId });
-      return new SecureGoogleSheetsTransport(auth, { spreadsheetId });
-    }
-    return null;
-  }
+
 
   public async fetchCatalogProducts(): Promise<Product[]> {
     const transport = this.getSheetsTransport();
