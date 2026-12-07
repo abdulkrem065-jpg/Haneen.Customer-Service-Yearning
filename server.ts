@@ -8,7 +8,7 @@ import { ProductGetTool } from './src/core/tools/product-get-tool.js';
 
 import express from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
+
 
 import { ChannelGateway } from './src/core/channels/gateway.js';
 import { WebAdapter, WebPayload } from './src/infrastructure/channels/web-adapter.js';
@@ -96,7 +96,7 @@ gateway.registerAdapter(webAdapter);
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json());
 
@@ -470,6 +470,7 @@ async function startServer() {
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
