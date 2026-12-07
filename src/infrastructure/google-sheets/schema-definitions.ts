@@ -185,5 +185,21 @@ export const CanonicalSchemas: Record<string, ISchemaDefinition> = {
     requiredHeaders: ['id', 'tenantId', 'storeId', 'key', 'isEnabled', 'createdAt', 'updatedAt'],
     optionalHeaders: ['metadata'],
     foreignKeys: ['tenantId', 'storeId']
+  },
+  missing_products_demand: {
+    sheetName: 'missing_products_demand',
+    scope: 'STORE',
+    primaryKey: 'id',
+    requiredHeaders: ['id', 'tenantId', 'storeId', 'productQuery', 'requestCount', 'uniqueCustomersCount', 'lastCustomerIds', 'priority', 'firstRequestedAt', 'lastRequestedAt', 'status'],
+    optionalHeaders: [],
+    foreignKeys: ['tenantId', 'storeId']
+  },
+  loyalty_rules: {
+    sheetName: 'loyalty_rules',
+    scope: 'STORE',
+    primaryKey: 'id',
+    requiredHeaders: ['id', 'tenantId', 'storeId', 'tierName', 'minOrders', 'minVisits', 'discountPercent', 'freeDelivery', 'welcomeMessage', 'isActive', 'createdAt', 'updatedAt'],
+    optionalHeaders: [],
+    foreignKeys: ['tenantId', 'storeId']
   }
 };

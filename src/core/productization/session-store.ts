@@ -72,6 +72,9 @@ export interface OrderCheckoutState {
   lastResolvedProducts?: Array<{ id: string; name: string; price: number }>;
   lastResultSet?: Array<{ id: string; name: string; price: number; inStock?: boolean }>;
   lastUserProductReferences?: Array<{ id: string; name: string; price: number }>;
+  loyaltyTier?: string;
+  discountPercent?: number;
+  freeDelivery?: boolean;
 }
 
 export interface ConversationSession {
@@ -106,6 +109,12 @@ export interface ConversationSession {
   };
   checkoutState?: OrderCheckoutState;
   activeOrderId?: string;
+  loyaltyTier?: string;
+  discountPercent?: number;
+  freeDelivery?: boolean;
+  welcomed?: boolean;
+  customerPhone?: string;
+  customerName?: string;
 }
 
 export interface SessionStoreOptions {

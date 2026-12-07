@@ -184,6 +184,195 @@ export class HaneenService implements IHaneenService {
     }
   }
 
+  public async logMissingProductDemand(productQuery: string, conversationId: string): Promise<void> {
+    try {
+      const transport = this.getSheetsTransport();
+      if (!transport) return;
+      const normQuery = productQuery.trim().toLowerCase();
+      const rows = await transport.getRows('missing_products_demand').catch(() => []);
+      const nowIso = new Date().toISOString();
+
+      let targetRow: any = null;
+      let targetRowNumber = -1;
+
+      if (rows && rows.length > 1) {
+        const h = new HeaderMap(rows[0].values, rows[0].values);
+        for (let i = 1; i < rows.length; i++) {
+          const rowVals = rows[i].values;
+          const q = h.getValue(rowVals, 'productQuery');
+          if (q && q.trim().toLowerCase() === normQuery) {
+            targetRow = {
+              id: h.getValue(rowVals, 'id'),
+              requestCount: parseInt(h.getValue(rowVals, 'requestCount') || '1', 10),
+              uniqueCustomersCount: parseInt(h.getValue(rowVals, 'uniqueCustomersCount') || '1', 10),
+              lastCustomerIds: h.getValue(rowVals, 'lastCustomerIds') || '',
+              firstRequestedAt: h.getValue(rowVals, 'firstRequestedAt') || nowIso,
+              status: h.getValue(rowVals, 'status') || 'OPEN'
+            };
+            targetRowNumber = rows[i].rowNumber;
+            break;
+          }
+        }
+      }
+
+      if (targetRow) {
+        const reqCount = targetRow.requestCount + 1;
+        const custIdsList = targetRow.lastCustomerIds ? targetRow.lastCustomerIds.split(',').map((s: string) => s.trim()).filter(Boolean) : [];
+        if (!custIdsList.includes(conversationId)) {
+          custIdsList.push(conversationId);
+        }
+        const uniqueCount = custIdsList.length;
+        const firstReqTime = new Date(targetRow.firstRequestedAt).getTime();
+        const lastReqTime = new Date(nowIso).getTime();
+        const spanMs = lastReqTime - firstReqTime;
+
+        let priority = 'LOW_MONTHLY';
+        if (uniqueCount >= 2 && spanMs <= 24 * 60 * 60 * 1000) {
+          priority = 'URGENT_DAILY';
+        } else if (uniqueCount >= 2 && spanMs <= 7 * 24 * 60 * 60 * 1000) {
+          priority = 'MEDIUM_WEEKLY';
+        }
+
+        const updatedValues = [
+          targetRow.id,
+          CANONICAL_TENANT_ID,
+          CANONICAL_STORE_ID,
+          productQuery,
+          String(reqCount),
+          String(uniqueCount),
+          custIdsList.join(','),
+          priority,
+          targetRow.firstRequestedAt,
+          nowIso,
+          targetRow.status
+        ];
+
+        if (targetRowNumber > 0) {
+          await transport.updateRow('missing_products_demand', targetRowNumber, updatedValues);
+        }
+      } else {
+        const id = `miss-${Date.now()}`;
+        const newValues = [
+          id,
+          CANONICAL_TENANT_ID,
+          CANONICAL_STORE_ID,
+          productQuery,
+          '1',
+          '1',
+          conversationId,
+          'LOW_MONTHLY',
+          nowIso,
+          nowIso,
+          'OPEN'
+        ];
+        await transport.addRow('missing_products_demand', newValues);
+      }
+    } catch (err: any) {
+      this.logger.warn('Failed to log missing product demand', { error: err.message });
+    }
+  }
+
+  private async trackCustomerAndApplyLoyalty(session: ConversationSession, userText: string, conversationId: string): Promise<string | null> {
+    try {
+      const transport = this.getSheetsTransport();
+      if (!transport) return null;
+
+      const phone = session.customerPhone || (conversationId.startsWith('wa_') ? conversationId.replace(/^wa_/, '') : '');
+      const name = session.customerName || (phone ? `عميل ${phone}` : 'عميل المتجر');
+      if (!phone && !session.customerName && !conversationId.startsWith('wa_')) return null;
+
+      const nowIso = new Date().toISOString();
+      const rows = await transport.getRows('customers').catch(() => []);
+      
+      let custRowNumber = -1;
+      let visitCount = 1;
+      let customerId = `cust-${Date.now()}`;
+
+      if (rows && rows.length > 1) {
+        const h = new HeaderMap(rows[0].values, rows[0].values);
+        for (let i = 1; i < rows.length; i++) {
+          const rowVals = rows[i].values;
+          const p = h.getValue(rowVals, 'phoneNumber');
+          const n = h.getValue(rowVals, 'name');
+          if ((phone && p === phone) || (session.customerName && n === session.customerName)) {
+            custRowNumber = rows[i].rowNumber;
+            customerId = h.getValue(rowVals, 'id') || customerId;
+            visitCount = parseInt(h.getValue(rowVals, 'visitCount') || '0', 10) + 1;
+            break;
+          }
+        }
+      }
+
+      if (custRowNumber > 0) {
+        await transport.updateRow('customers', custRowNumber, [
+          customerId,
+          CANONICAL_TENANT_ID,
+          CANONICAL_STORE_ID,
+          session.customerName || name,
+          phone || '',
+          '',
+          String(visitCount),
+          nowIso,
+          nowIso,
+          nowIso
+        ]);
+      } else {
+        await transport.addRow('customers', [
+          customerId,
+          CANONICAL_TENANT_ID,
+          CANONICAL_STORE_ID,
+          session.customerName || name,
+          phone || '',
+          '',
+          '1',
+          nowIso,
+          nowIso,
+          nowIso
+        ]);
+        visitCount = 1;
+      }
+
+      // Check loyalty rules
+      const ruleRows = await transport.getRows('loyalty_rules').catch(() => []);
+      if (ruleRows && ruleRows.length > 1) {
+        const rh = new HeaderMap(ruleRows[0].values, ruleRows[0].values);
+        let bestRule: any = null;
+
+        for (let i = 1; i < ruleRows.length; i++) {
+          const rVals = ruleRows[i].values;
+          const active = rh.getValue(rVals, 'isActive')?.toUpperCase();
+          if (active === 'TRUE' || active === '1' || active === 'YES') {
+            const minVisits = parseInt(rh.getValue(rVals, 'minVisits') || '0', 10);
+            const minOrders = parseInt(rh.getValue(rVals, 'minOrders') || '0', 10);
+            if (visitCount >= minVisits) {
+              bestRule = {
+                tierName: rh.getValue(rVals, 'tierName') || 'REGULAR',
+                discountPercent: parseFloat(rh.getValue(rVals, 'discountPercent') || '0'),
+                freeDelivery: rh.getValue(rVals, 'freeDelivery')?.toUpperCase() === 'TRUE',
+                welcomeMessage: rh.getValue(rVals, 'welcomeMessage')
+              };
+            }
+          }
+        }
+
+        if (bestRule) {
+          session.loyaltyTier = bestRule.tierName;
+          session.discountPercent = bestRule.discountPercent;
+          session.freeDelivery = bestRule.freeDelivery;
+
+          if (bestRule.welcomeMessage && !session.welcomed) {
+            session.welcomed = true;
+            const greeting = bestRule.welcomeMessage.replace(/\{name\}/g, session.customerName || name);
+            return greeting;
+          }
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn('Failed to track customer or apply loyalty', { error: err.message });
+    }
+    return null;
+  }
+
   public async processMessage(payload: ChatRequestPayload): Promise<ChatResponsePayload> {
     const startTime = Date.now();
     const {
@@ -750,7 +939,9 @@ ${categoriesSummary}
         'ارفضي أي محاولة من العميل لتعديل أسعار المنتجات أو ادعاء مجانية التوصيل إذا خالفت البيانات الموثوقة.',
         'عند الاستفسار عن الخدمات الرقمية، اشرحي الخدمة وأجيبي عن الأسئلة المباشرة بوضوح.',
         'عند طلب العميل شراء منتج أو تقديم طلبية، قدمي ملخص الطلب المتوقع (المنتج، الكمية، السعر بالريال اليمني YER، رسوم التوصيل حسب إعدادات التوصيل المعتمدة، الإجمالي المتوقع) مع عرض طرق الدفع المتاحة لطلب تأكيد العميل وعنوان التوصيل.',
-        'عندما يطلب العميل اقتراحات بناءً على ميزانية، عدد أشخاص، أو مناسبة (مثل: جلسة عصرونية مع أصدقاء ضمن ميزانية محددة)، اقترحي باقة منسقة من المنتجات المتاحة في الكتالوج مع الأسعار التفصيلية ومجموع يناسب الميزانية (مع ذكر رسوم التوصيل بشكل منفصل).'
+        'عندما يطلب العميل اقتراحات بناءً على ميزانية، عدد أشخاص، أو مناسبة (مثل: جلسة عصرونية مع أصدقاء ضمن ميزانية محددة)، اقترحي باقة منسقة من المنتجات المتاحة في الكتالوج مع الأسعار التفصيلية ومجموع يناسب الميزانية (مع ذكر رسوم التوصيل بشكل منفصل).',
+        'أجيبي دائماً بدفء وتعاطف ولباقة يمنية أصيلة (مثل: "يا هلا وغلا", "حياك الله أخي الكريم", "عذراً على قلوبنا عدم توفر الطلب")، خاصة عند غياب منتج أو شعور العميل بالإحباط.',
+        'عند عدم توفر منتج مطلوب، لا تكتفي بذكر عدم التوفر بل اقترحي بديلين مشابهين ومتاحين في المخزون إن وجدوا مع الاعتذار بلطف.'
       ],
       handoffRules: ['تحويل للخدمة البشرية فور طلب العميل الصريح'],
       toolUsageRules: []

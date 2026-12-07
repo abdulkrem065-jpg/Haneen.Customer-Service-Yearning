@@ -135,7 +135,8 @@ export class OrderCheckoutEngine {
     private readonly paymentMethodsSupplier?: () => Promise<PaymentMethod[]>,
     orderStore?: any,
     adminNotifier?: IOrderNotificationService,
-    nluProvider?: ILanguageUnderstandingProvider
+    nluProvider?: ILanguageUnderstandingProvider,
+    private readonly missingProductDemandLogger?: (query: string, conversationId: string) => Promise<void>
   ) {
     this.catalogProductsSupplier = catalogProductsSupplier;
     if (orderStore) {
