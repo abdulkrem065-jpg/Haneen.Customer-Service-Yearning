@@ -137,6 +137,25 @@ async function startServer() {
     }
   });
 
+  // Cache Refresh Endpoint
+  app.post('/api/cache/refresh', (req, res) => {
+    try {
+      haneenService.clearCache();
+      res.status(200).json({ success: true, message: 'Cache refreshed successfully' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message || 'Failed to refresh cache' });
+    }
+  });
+
+  app.get('/api/cache/refresh', (req, res) => {
+    try {
+      haneenService.clearCache();
+      res.status(200).json({ success: true, message: 'Cache refreshed successfully' });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message || 'Failed to refresh cache' });
+    }
+  });
+
   // API route for Web Chat (Production Haneen Service)
   app.post('/api/chat', async (req, res) => {
     try {

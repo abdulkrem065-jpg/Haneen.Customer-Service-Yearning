@@ -110,6 +110,14 @@ export class HaneenService implements IHaneenService {
     this.cachedPolicy = null;
   }
 
+  public clearCache(): void {
+    this.cachedPolicy = null;
+    this.cachedCatalog = null;
+    this.cachedDeliveryConfig = null;
+    this.cachedPaymentMethods = null;
+    this.logger.info('Cache cleared instantly via API / refresh');
+  }
+
   public setMockOrchestrator(orchestrator: AgentOrchestrator): void {
     this.mockOrchestratorForTesting = orchestrator;
   }
@@ -786,7 +794,7 @@ ${orderContext ? `تفاصيل السلة والطلب:
 
   public async getLiveKnowledgePolicy(): Promise<AgentPolicy> {
     const now = Date.now();
-    if (this.cachedPolicy && (now - this.cachedPolicy.loadedAt) < 300000) {
+    if (this.cachedPolicy && (now - this.cachedPolicy.loadedAt) < 180000) {
       return this.cachedPolicy.policy;
     }
 
@@ -1024,7 +1032,7 @@ ${categoriesSummary}
 
   public async fetchCatalogProducts(): Promise<Product[]> {
     const now = Date.now();
-    if (this.cachedCatalog && (now - this.cachedCatalog.loadedAt) < 300000) {
+    if (this.cachedCatalog && (now - this.cachedCatalog.loadedAt) < 180000) {
       return this.cachedCatalog.products;
     }
     const transport = this.getSheetsTransport();
@@ -1039,7 +1047,9 @@ ${categoriesSummary}
         try {
           const item = mapper.fromRow(rows[i].values, headerMap);
           if (item.tenantId === CANONICAL_TENANT_ID && item.storeId === CANONICAL_STORE_ID) {
-            products.push(item);
+            if (item.inStock !== false && item.inStock !== ('FALSE' as any)) {
+              products.push(item);
+            }
           }
         } catch (e) {
           // ignore row map errors
@@ -1054,7 +1064,7 @@ ${categoriesSummary}
 
   public async fetchDeliveryConfiguration(): Promise<DeliveryConfiguration | null> {
     const now = Date.now();
-    if (this.cachedDeliveryConfig && (now - this.cachedDeliveryConfig.loadedAt) < 300000) {
+    if (this.cachedDeliveryConfig && (now - this.cachedDeliveryConfig.loadedAt) < 180000) {
       return this.cachedDeliveryConfig.config;
     }
     const transport = this.getSheetsTransport();
@@ -1083,7 +1093,7 @@ ${categoriesSummary}
 
   public async fetchPaymentMethods(): Promise<PaymentMethod[]> {
     const now = Date.now();
-    if (this.cachedPaymentMethods && (now - this.cachedPaymentMethods.loadedAt) < 300000) {
+    if (this.cachedPaymentMethods && (now - this.cachedPaymentMethods.loadedAt) < 180000) {
       return this.cachedPaymentMethods.methods;
     }
     const transport = this.getSheetsTransport();
