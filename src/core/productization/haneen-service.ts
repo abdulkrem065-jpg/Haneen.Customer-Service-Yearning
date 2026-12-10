@@ -15,6 +15,8 @@ import { SecureGoogleSheetsTransport } from '../../infrastructure/google-sheets/
 import { GoogleServiceAccountAuth } from '../../infrastructure/google-sheets/auth.js';
 import { IGoogleSheetsTransport } from '../../infrastructure/google-sheets/transport.js';
 import { OrderCheckoutEngine } from '../orders/order-checkout-engine.js';
+import { BusinessResolver } from '../orders/business-resolver.js';
+import { sendDualAdminAlert } from '../orders/admin-notifier.js';
 import { ProductMapper, DeliveryConfigurationMapper, PaymentMethodMapper } from '../../infrastructure/google-sheets/domain-mappers.js';
 import { Product, DeliveryConfiguration, PaymentMethod } from '../data/domain.js';
 
@@ -80,6 +82,9 @@ export class HaneenService implements IHaneenService {
   private rateLimiter: ChatRateLimiter;
   private identityStore: AgentIdentityStore;
   private cachedPolicy: { policy: AgentPolicy; loadedAt: number } | null = null;
+  private cachedCatalog: { products: Product[]; loadedAt: number } | null = null;
+  private cachedDeliveryConfig: { config: DeliveryConfiguration | null; loadedAt: number } | null = null;
+  private cachedPaymentMethods: { methods: PaymentMethod[]; loadedAt: number } | null = null;
   private mockOrchestratorForTesting: AgentOrchestrator | null = null;
 
   private aiTimeoutMs: number;
@@ -507,6 +512,49 @@ export class HaneenService implements IHaneenService {
       }
     }
 
+    // Fast-Path Store Info Replies (<200ms without calling Gemini)
+    const fastText = userText.trim().toLowerCase();
+    const normFast = BusinessResolver.normalizeArabic(fastText);
+    const isHoursQuery = normFast.includes('ساعات العمل') || normFast.includes('متى تفتح') || normFast.includes('اوقات الدوام') || normFast.includes('الدوام') || normFast.includes('متى تقفل') || normFast.includes('مواعيد');
+    const isLocationQuery = normFast.includes('وين موقعكم') || normFast.includes('وين مكانكم') || normFast.includes('عنوانكم') || normFast.includes('فين المحل') || normFast.includes('موقع المتجر') || normFast.includes('عنوان المتجر');
+    const isDeliveryQuery = normFast.includes('كم التوصيل') || normFast.includes('رسوم التوصيل') || normFast.includes('وين توصلون') || normFast.includes('مناطق التوصيل') || normFast.includes('هل توصلون') || normFast.includes('التوصيل');
+    const isPaymentQuery = normFast.includes('طرق الدفع') || normFast.includes('كيف ادفع') || normFast.includes('وسائل الدفع') || normFast.includes('طريقة الدفع');
+
+    if (isHoursQuery || isLocationQuery || isDeliveryQuery || isPaymentQuery) {
+      const policy = await this.getLiveKnowledgePolicy();
+      const persona = policy.persona;
+      let reply = '';
+      if (isHoursQuery) {
+        const match = persona.match(/ساعات العمل:\s*([^\n-]+)/);
+        reply = match ? `ساعات العمل في متجر الذيباني: ${match[1].trim()}` : 'ساعات العمل: يومياً من الساعة 8 صباحاً حتى 11 مساءً.';
+      } else if (isLocationQuery) {
+        const match = persona.match(/موقع المتجر:\s*([^\n-]+)/);
+        reply = match ? `موقع متجر الذيباني: ${match[1].trim()}` : 'موقع المتجر: صنعاء، اليمن.';
+      } else if (isDeliveryQuery) {
+        const match = persona.match(/رسوم وخيارات التوصيل:\s*([^\n-]+)/);
+        reply = match ? `خدمة التوصيل في متجر الذيباني: ${match[1].trim()}` : 'التوصيل متاح لجميع مناطق صنعاء مقابل رسوم التوصيل المعتمدة.';
+      } else if (isPaymentQuery) {
+        const match = persona.match(/طرق الدفع المفعلة:\s*([^\n-]+)/);
+        reply = match ? `طرق الدفع المتاحة في متجر الذيباني: ${match[1].trim()}` : 'طرق الدفع المتاحة: كاش عند الاستلام والمحافظ الإلكترونية.';
+      }
+
+      if (reply) {
+        this.sessionStore.addMessage(conversationId, {
+          id: `msg-out-${Date.now()}`,
+          text: reply,
+          sender: 'AGENT',
+          timestamp: new Date()
+        });
+        await this.logConversationToSheets(conversationId, session.status, userText, reply);
+        return {
+          conversationId,
+          message: reply,
+          status: session.status,
+          timestamp: new Date()
+        };
+      }
+    }
+
     // 5. Human Handoff Check
     const isHumanRequest = (
       userText.includes('موظف بشري') ||
@@ -542,6 +590,18 @@ export class HaneenService implements IHaneenService {
         ...(orderContext ? { orderContext } : {})
       };
       this.sessionStore.updateSession(session);
+
+      const handoffAlert = `إشعار تحويل لدعم بشري (Human Handoff):
+المحادثة: ${conversationId}
+العميل: ${session.customerName || 'غير محدد'} (${session.customerPhone || 'بدون هاتف'})
+سبب التحويل: طلب العميل التحدث مع موظف بشري
+${orderContext ? `تفاصيل السلة والطلب:
+- المنتجات: ${orderContext.items.map((i: any) => `${i.productName} (${i.quantity})`).join(', ')}
+- المجموع: ${orderContext.subtotal} YER
+- الإجمالي: ${orderContext.total} YER
+- العنوان: ${orderContext.deliveryAddress || 'غير محدد'}
+- الدفع: ${orderContext.paymentMethod || 'غير محدد'}` : 'لا توجد منتجات في السلة حالياً'}`;
+      sendDualAdminAlert(handoffAlert).catch(() => {});
 
       const handoffMsg = 'تم تحويل طلبك للخدمة البشرية بنجاح. ستقوم خدمة العملاء بالمتابعة معك في أقرب وقت عبر وسائل التواصل المعتمدة للمتجر (واتساب/هاتف: 770493341).';
 
@@ -623,20 +683,29 @@ export class HaneenService implements IHaneenService {
 
       const agentText = outgoingMessage.text || `أهلاً بك! أنا ${agentIdentity.displayName} نسعد بخدمتك في متجر الذيباني.`;
 
-      // Check if response offers a product (e.g., "هل تريد إضافة الأناناس إلى طلبك؟")
-      if (agentText.includes('هل تريد إضافة') || agentText.includes('هل تود إضافة')) {
-        const prodMatch = agentText.match(/(?:إضافة|تود إضافة)\s+([^\s؟]+(?:\s+[^\s؟]+)?)/);
-        if (prodMatch) {
-          const prodName = prodMatch[1].trim();
+      // Extract matched catalog products from AI recommendation / reply
+      try {
+        const catalogProducts = await this.fetchCatalogProducts();
+        const agentNorm = BusinessResolver.normalizeArabic(agentText);
+        const matchedProds = catalogProducts.filter(p => {
+          const pNorm = BusinessResolver.normalizeArabic(p.name);
+          return agentNorm.includes(pNorm) || pNorm.split(' ').some(w => w.length > 2 && agentNorm.includes(w));
+        });
+        if (matchedProds.length > 0) {
           if (!session.checkoutState) {
-            session.checkoutState = { cart: [], step: 'SHOPPING' };
+            session.checkoutState = { cart: [], step: 'NO_ORDER' };
           }
-          session.checkoutState.lastOfferedProduct = {
-            id: `prod-${Date.now()}`,
-            name: prodName,
-            price: 500
-          };
+          const resultSet = matchedProds.map(p => ({
+            id: p.id,
+            name: p.name,
+            price: p.price,
+            inStock: p.inStock !== false
+          }));
+          session.checkoutState.lastResultSet = resultSet;
+          (session.checkoutState as any).pendingSuggestedItems = resultSet;
         }
+      } catch (err) {
+        // Non-blocking catch
       }
 
       this.sessionStore.addMessage(conversationId, {
@@ -954,11 +1023,15 @@ ${categoriesSummary}
 
 
   public async fetchCatalogProducts(): Promise<Product[]> {
+    const now = Date.now();
+    if (this.cachedCatalog && (now - this.cachedCatalog.loadedAt) < 300000) {
+      return this.cachedCatalog.products;
+    }
     const transport = this.getSheetsTransport();
-    if (!transport) return [];
+    if (!transport) return this.cachedCatalog?.products || [];
     try {
       const rows = await transport.getRows('products');
-      if (rows.length <= 1) return [];
+      if (rows.length <= 1) return this.cachedCatalog?.products || [];
       const headerMap = new HeaderMap(rows[0].values, ['name', 'price']);
       const products: Product[] = [];
       const mapper = new ProductMapper();
@@ -972,42 +1045,52 @@ ${categoriesSummary}
           // ignore row map errors
         }
       }
+      this.cachedCatalog = { products, loadedAt: now };
       return products;
     } catch (e) {
-      return [];
+      return this.cachedCatalog?.products || [];
     }
   }
 
   public async fetchDeliveryConfiguration(): Promise<DeliveryConfiguration | null> {
+    const now = Date.now();
+    if (this.cachedDeliveryConfig && (now - this.cachedDeliveryConfig.loadedAt) < 300000) {
+      return this.cachedDeliveryConfig.config;
+    }
     const transport = this.getSheetsTransport();
-    if (!transport) return null;
+    if (!transport) return this.cachedDeliveryConfig?.config || null;
     try {
       const rows = await transport.getRows('delivery_configuration');
-      if (rows.length <= 1) return null;
+      if (rows.length <= 1) return this.cachedDeliveryConfig?.config || null;
       const headerMap = new HeaderMap(rows[0].values, ['isEnabled', 'deliveryFee']);
       const mapper = new DeliveryConfigurationMapper();
       for (let i = 1; i < rows.length; i++) {
         try {
           const item = mapper.fromRow(rows[i].values, headerMap);
           if (item.tenantId === CANONICAL_TENANT_ID && item.storeId === CANONICAL_STORE_ID) {
+            this.cachedDeliveryConfig = { config: item, loadedAt: now };
             return item;
           }
         } catch (e) {
           // ignore
         }
       }
-      return null;
+      return this.cachedDeliveryConfig?.config || null;
     } catch (e) {
-      return null;
+      return this.cachedDeliveryConfig?.config || null;
     }
   }
 
   public async fetchPaymentMethods(): Promise<PaymentMethod[]> {
+    const now = Date.now();
+    if (this.cachedPaymentMethods && (now - this.cachedPaymentMethods.loadedAt) < 300000) {
+      return this.cachedPaymentMethods.methods;
+    }
     const transport = this.getSheetsTransport();
-    if (!transport) return [];
+    if (!transport) return this.cachedPaymentMethods?.methods || [];
     try {
       const rows = await transport.getRows('payment_methods');
-      if (rows.length <= 1) return [];
+      if (rows.length <= 1) return this.cachedPaymentMethods?.methods || [];
       const headerMap = new HeaderMap(rows[0].values, ['displayName', 'isActive']);
       const mapper = new PaymentMethodMapper();
       const methods: PaymentMethod[] = [];
@@ -1021,9 +1104,10 @@ ${categoriesSummary}
           // ignore
         }
       }
+      this.cachedPaymentMethods = { methods, loadedAt: now };
       return methods;
     } catch (e) {
-      return [];
+      return this.cachedPaymentMethods?.methods || [];
     }
   }
 }

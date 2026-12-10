@@ -1,7 +1,50 @@
 import fs from 'fs';
 import path from 'path';
+import nodemailer from 'nodemailer';
 import { Order } from '../data/domain';
 import { DataOperationContext } from '../data/provider';
+import { WhatsAppAdapter } from '../../infrastructure/channels/whatsapp-adapter';
+
+export async function sendDualAdminAlert(alertText: string): Promise<void> {
+  const adminWa = process.env.ADMIN_WHATSAPP_NUMBER;
+  const waToken = process.env.WHATSAPP_ACCESS_TOKEN;
+  const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  if (adminWa && waToken && waPhoneId) {
+    try {
+      const waAdapter = new WhatsAppAdapter();
+      await waAdapter.sendMessage({
+        messageId: `msg-${Date.now()}`,
+        conversationId: adminWa,
+        text: alertText,
+        handoffToHuman: false
+      });
+    } catch (err) {
+      console.warn('[AdminNotifier] Failed to send WhatsApp admin alert:', err);
+    }
+  }
+
+  const adminEmail = process.env.ADMIN_EMAIL;
+  const gmailPass = process.env.GMAIL_APP_PASSWORD;
+  if (adminEmail && gmailPass) {
+    try {
+      const transporter = nodemailer.createTransport({
+        service: 'gmail',
+        auth: {
+          user: adminEmail,
+          pass: gmailPass
+        }
+      });
+      await transporter.sendMail({
+        from: adminEmail,
+        to: adminEmail,
+        subject: 'إشعار إداري جديد - متجر الذيباني (Sana)',
+        text: alertText
+      });
+    } catch (err) {
+      console.warn('[AdminNotifier] Failed to send Email admin alert:', err);
+    }
+  }
+}
 
 export interface AdminNotificationRecord {
   id: string;
@@ -135,6 +178,9 @@ ${itemsSummary}
 حالة الطلب: ${order.status}`;
 
     const content = this.sanitizeContent(rawContent);
+
+    // Asynchronously trigger dual admin alert (WhatsApp + Email) non-blocking
+    sendDualAdminAlert(content).catch(() => {});
 
     let destination: string | undefined = undefined;
     if (this.destinationSupplier) {

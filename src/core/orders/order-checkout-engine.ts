@@ -213,6 +213,26 @@ export class OrderCheckoutEngine {
     if (!state.customerPhone && ctxAny.customerPhone) state.customerPhone = ctxAny.customerPhone;
     if (!state.customerName && ctxAny.customerName && ctxAny.customerName !== 'عميل المتجر') state.customerName = ctxAny.customerName;
 
+    // --- Confirmation / Agreement Phrase Handling with Suggested Products from Last Turn ---
+    const confirmationPhrases = ['تمام', 'حسنا', 'حسناً', 'طيب', 'اوكي', 'اوك', 'موافق', 'جهز الطلب', 'اعتمدها', 'نعم', 'ايوه', 'أوافق', 'تم'];
+    const isConfirmationOnly = confirmationPhrases.some(cp => normText === this.normalizeArabic(cp) || normText === cp.toLowerCase() || normText.includes(this.normalizeArabic(cp)));
+
+    if (isConfirmationOnly && state.cart.length === 0) {
+      const suggested = state.lastResultSet || (state as any).pendingSuggestedItems;
+      if (suggested && suggested.length > 0) {
+        for (const prod of suggested) {
+          this.addItemToCart(state, prod.id, prod.name, prod.price, 1);
+        }
+        if (!state.activeOrderDraftId) {
+          state.activeOrderDraftId = `draft-${Date.now()}`;
+        }
+        state.step = 'AWAITING_ADDRESS_AND_PAYMENT';
+        const subtotal = this.calculateSubtotal(state.cart);
+        const listNames = state.cart.map(i => `${i.productName} (عدد ${i.quantity})`).join('، ');
+        return `تمت إضافة المنتجات المقترحة (${listNames}) إلى طلبك بنجاح. إجمالي المنتجات: ${subtotal} YER.\n\nيرجى تزويدنا بعنوان التوصيل وطريقة الدفع لإكمال الطلب.`;
+      }
+    }
+
     // Load Live Catalog and Payment Methods for Business Truth
     const catalog = await this.loadCatalog(context);
     const paymentMethods = await this.loadPaymentMethods();
@@ -1155,6 +1175,13 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
   }
 
   public splitUserTextIntoItemPhrases(userText: string): ItemSegment[] {
+    const trimmed = userText.trim();
+    const norm = this.normalizeArabic(trimmed.toLowerCase());
+    const confirmations = ['تمام', 'حسنا', 'حسناً', 'طيب', 'اوكي', 'اوك', 'موافق', 'جهز الطلب', 'اعتمدها', 'نعم', 'ايوه', 'تم'];
+    if (confirmations.some(c => norm === this.normalizeArabic(c) || norm.includes(this.normalizeArabic(c)))) {
+      return [];
+    }
+
     let cleaned = userText
       .replace(/(?:^|\s+)(?:مرحبا|اهلين|أهلين|السلام\s+عليكم|سلام|أريد|اريد|اشتري|أشتري|بدنا|طلب|حط|أضف|اضف|أبي|ابي|أبغى|ابغى|هات|اعطني|أعطني)(?=\s+|$)/gi, ' ')
       .replace(/(?:^|\s+)(?:كم\s+سعر|بكم|سعر|هل\s+يوجد|هل\s+عندكم|هل\s+متوفر|متوفر|موجود|عندكم|\?|؟)(?=\s+|$)/gi, ' ')
