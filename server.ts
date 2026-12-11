@@ -24,6 +24,7 @@ import { AgentPolicy } from './src/core/types.js';
 import { HaneenService, CANONICAL_TENANT_ID, CANONICAL_STORE_ID, CANONICAL_AGENT_ID } from './src/core/productization/haneen-service.js';
 import { AgentIdentityStore } from './src/core/productization/agent-identity.js';
 import { UnauthorizedDataAccessError } from './src/core/data/errors.js';
+import { adminAuthMiddleware, handleAdminAuthVerify } from './src/core/security/admin-auth.js';
 
 const haneenService = new HaneenService();
 
@@ -100,6 +101,14 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json());
+
+  // Admin Auth Verify Endpoint (Public)
+  app.post('/api/admin/auth/verify', (req, res) => {
+    handleAdminAuthVerify(req, res, haneenService);
+  });
+
+  // Protect all /api/admin/* routes
+  app.use('/api/admin', adminAuthMiddleware(haneenService));
 
   // GET Agent Identity Configuration
   app.get('/api/agent-identity', (req, res) => {

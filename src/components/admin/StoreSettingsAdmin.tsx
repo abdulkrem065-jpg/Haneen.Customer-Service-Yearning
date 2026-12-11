@@ -144,6 +144,62 @@ interface StoreSettingsAdminProps {
 }
 
 export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose }) => {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    return Boolean(sessionStorage.getItem('admin_token'));
+  });
+  const [adminPinInput, setAdminPinInput] = useState('');
+  const [pinAuthError, setPinAuthError] = useState<string | null>(null);
+  const [isVerifyingPin, setIsVerifyingPin] = useState(false);
+
+  const adminFetch = async (url: string, options: RequestInit = {}) => {
+    const token = sessionStorage.getItem('admin_token');
+    const headers = new Headers(options.headers || {});
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+    const res = await fetch(url, {
+      ...options,
+      headers
+    });
+    if (res.status === 401) {
+      sessionStorage.removeItem('admin_token');
+      setIsAuthenticated(false);
+      throw new Error('Unauthorized');
+    }
+    return res;
+  };
+
+  const handleVerifyPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminPinInput.trim()) return;
+    setIsVerifyingPin(true);
+    setPinAuthError(null);
+    try {
+      const res = await fetch('/api/admin/auth/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: adminPinInput.trim() })
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.token) {
+        sessionStorage.setItem('admin_token', data.token);
+        setIsAuthenticated(true);
+        setAdminPinInput('');
+      } else {
+        setPinAuthError(data.error || 'الرمز السري غير صحيح');
+      }
+    } catch (err: any) {
+      setPinAuthError('حدث خطأ في الاتصال بالخادم');
+    } finally {
+      setIsVerifyingPin(false);
+    }
+  };
+
+  const handleLogout = () => {
+    sessionStorage.removeItem('admin_token');
+    setIsAuthenticated(false);
+  };
+
   const [activeCategory, setActiveCategory] = useState('orders');
   const [isLoading, setIsLoading] = useState(false);
   const [saveStatus, setSaveStatus] = useState<string | null>(null);
@@ -170,7 +226,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
 
   const fetchCatalogProducts = async () => {
     try {
-      const res = await fetch(`/api/admin/products?tenantId=${trustedContext.tenantId}&storeId=${trustedContext.storeId}`);
+      const res = await adminFetch(`/api/admin/products?tenantId=${trustedContext.tenantId}&storeId=${trustedContext.storeId}`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.products)) {
@@ -202,7 +258,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
     setOrdersLoading(true);
     setErrorStatus(null);
     try {
-      const res = await fetch(`/api/admin/orders?tenantId=${trustedContext.tenantId}&storeId=${trustedContext.storeId}`);
+      const res = await adminFetch(`/api/admin/orders?tenantId=${trustedContext.tenantId}&storeId=${trustedContext.storeId}`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.orders)) {
@@ -227,7 +283,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
 
   const fetchNotifications = async () => {
     try {
-      const res = await fetch(`/api/admin/notifications?tenantId=${trustedContext.tenantId}&storeId=${trustedContext.storeId}`);
+      const res = await adminFetch(`/api/admin/notifications?tenantId=${trustedContext.tenantId}&storeId=${trustedContext.storeId}`);
       if (res.ok) {
         const data = await res.json();
         if (data.success && Array.isArray(data.notifications)) {
@@ -242,7 +298,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
 
   const handleMarkNotificationRead = async (notifId: string, orderId?: string) => {
     try {
-      const res = await fetch('/api/admin/notifications/mark-read', {
+      const res = await adminFetch('/api/admin/notifications/mark-read', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -262,18 +318,17 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
   };
 
   useEffect(() => {
+    if (!isAuthenticated) return;
     fetchOrders(true);
     fetchNotifications();
     fetchCatalogProducts();
 
-    // CMD-092-FIX: Lightweight background check ONLY for notifications
-    // NO automatic re-fetching of adminOrders list to avoid disrupting open modal / details view
     const interval = setInterval(() => {
       fetchNotifications();
     }, 8000);
 
     return () => clearInterval(interval);
-  }, []);
+  }, [isAuthenticated]);
 
   const handleUpdateOrderStatus = async (orderId: string, newStatus: string, cancellationReason?: string) => {
     if (newStatus === 'CANCELLED' && !cancellationReason) {
@@ -290,7 +345,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
     setErrorStatus(null);
     setSaveStatus(null);
     try {
-      const res = await fetch('/api/admin/orders/status', {
+      const res = await adminFetch('/api/admin/orders/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -339,7 +394,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
     setErrorStatus(null);
     setSaveStatus(null);
     try {
-      const res = await fetch('/api/admin/orders/payment-status', {
+      const res = await adminFetch('/api/admin/orders/payment-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -445,7 +500,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
   const fetchLiveSettings = async () => {
     setIsLoading(true);
     try {
-      const res = await fetch('/api/admin/owner-settings');
+      const res = await adminFetch('/api/admin/owner-settings');
       if (res.ok) {
         const data = await res.json();
         if (data.success) {
@@ -461,7 +516,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
         }
       }
 
-      // Fetch Agent Identity
+      // Fetch Agent Identity (public endpoint)
       const identityRes = await fetch('/api/agent-identity');
       if (identityRes.ok) {
         const identity = await identityRes.json();
@@ -491,7 +546,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
     setErrorStatus(null);
 
     try {
-      const res = await fetch('/api/admin/agent-identity', {
+      const res = await adminFetch('/api/admin/agent-identity', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -523,7 +578,7 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
     setErrorStatus(null);
 
     try {
-      const res = await fetch('/api/admin/owner-settings/update', {
+      const res = await adminFetch('/api/admin/owner-settings/update', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ domain, id, data: payload, ...payload })
@@ -542,6 +597,69 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
       setIsLoading(false);
     }
   };
+
+  if (!isAuthenticated) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full bg-slate-900 text-slate-100 rounded-xl p-8 shadow-2xl border border-slate-800" dir="rtl">
+        <div className="max-w-md w-full bg-slate-950 border border-slate-800 p-8 rounded-2xl shadow-2xl space-y-6">
+          <div className="text-center space-y-2">
+            <div className="w-16 h-16 bg-emerald-600/20 border border-emerald-500/30 rounded-2xl flex items-center justify-center mx-auto text-emerald-400">
+              <ShieldCheck className="w-8 h-8" />
+            </div>
+            <h3 className="text-xl font-bold text-white">لوحة تحكم المالك محمية</h3>
+            <p className="text-xs text-slate-400">
+              يرجى إدخال رمز الحماية السري (OWNER_ADMIN_PIN) للوصول إلى لوحة التحكم وإدارة الطلبات والإعدادات.
+            </p>
+          </div>
+
+          <form onSubmit={handleVerifyPin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-300 mb-1.5">الرمز السري للمالك (PIN)</label>
+              <input
+                type="password"
+                value={adminPinInput}
+                onChange={(e) => setAdminPinInput(e.target.value)}
+                placeholder="أدخل الرمز السري هنا..."
+                className="w-full bg-slate-900 border border-slate-800 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                autoFocus
+              />
+            </div>
+
+            {pinAuthError && (
+              <div className="bg-red-950/80 border border-red-500/30 text-red-300 p-3 rounded-xl text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-red-400" />
+                <span>{pinAuthError}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isVerifyingPin || !adminPinInput.trim()}
+              className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold py-3 rounded-xl transition-colors shadow-lg flex items-center justify-center gap-2 text-sm"
+            >
+              {isVerifyingPin ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>جارٍ التحقق من الرمز...</span>
+                </>
+              ) : (
+                <span>دخول لوحة التحكم</span>
+              )}
+            </button>
+          </form>
+
+          {onClose && (
+            <button
+              onClick={onClose}
+              className="w-full bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white py-2 rounded-xl text-xs transition-colors"
+            >
+              إغلاق اللوحة
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col h-full bg-slate-900 text-slate-100 rounded-xl overflow-hidden shadow-2xl border border-slate-800" dir="rtl">
@@ -577,6 +695,13 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             <span>تحديث الإعدادات</span>
+          </button>
+
+          <button
+            onClick={handleLogout}
+            className="flex items-center gap-1.5 bg-red-600/20 hover:bg-red-600/30 text-red-400 border border-red-500/30 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
+          >
+            <span>قفل اللوحة / خروج</span>
           </button>
 
           {onClose && (
