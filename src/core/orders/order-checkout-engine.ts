@@ -236,29 +236,58 @@ export class OrderCheckoutEngine {
       return `تم حفظ عنوان التوصيل بنجاح: "${text}". يرجى تحديد طريقة الدفع (كاش عند الاستلام، الكريمي، النجم، إلخ) أو تأكيد الطلب.`;
     }
 
-    // --- Confirmation / Agreement Phrase Handling with Suggested Products from Last Turn / Bundle ---
+    // --- Confirmation / Agreement Phrase Handling with pendingSuggestedBundle Only (Hard Guard) ---
     const confirmationPhrases = ['تمام', 'حسنا', 'حسناً', 'طيب', 'اوكي', 'اوك', 'موافق', 'جهز الطلب', 'اعتمدها', 'نعم', 'ايوه', 'أوافق', 'تم'];
     const isConfirmationOnly = confirmationPhrases.some(cp => normText === this.normalizeArabic(cp) || normText === cp.toLowerCase() || normText.includes(this.normalizeArabic(cp)));
 
     if (isConfirmationOnly && state.cart.length === 0) {
-      const suggested = (state as any).pendingSuggestedBundle || state.lastResultSet || (state as any).pendingSuggestedItems;
-      if (suggested && suggested.length > 0) {
+      const suggested = (state as any).pendingSuggestedBundle;
+      if (suggested && Array.isArray(suggested) && suggested.length > 0 && suggested.length <= 4) {
+        let subtotalCalc = 0;
         for (const prod of suggested) {
-          this.addItemToCart(state, prod.productId || prod.id, prod.productName || prod.name, prod.price, prod.quantity || 1);
+          subtotalCalc += (prod.price || 0) * (prod.quantity || 1);
         }
-        if (!state.activeOrderDraftId) {
-          state.activeOrderDraftId = `draft-${Date.now()}`;
+        if (suggested.length <= 4 && subtotalCalc <= 1200) {
+          for (const prod of suggested) {
+            this.addItemToCart(state, prod.productId || prod.id, prod.productName || prod.name, prod.price, prod.quantity || 1);
+          }
+          if (!state.activeOrderDraftId) {
+            state.activeOrderDraftId = `draft-${Date.now()}`;
+          }
+          state.step = 'AWAITING_ADDRESS_AND_PAYMENT';
+          const subtotal = this.calculateSubtotal(state.cart);
+          const listNames = state.cart.map(i => `${i.productName} (عدد ${i.quantity})`).join('، ');
+          return `تمت إضافة المنتجات المقترحة (${listNames}) إلى طلبك بنجاح. إجمالي المنتجات: ${subtotal} YER.\n\nيرجى تزويدنا بعنوان التوصيل وطريقة الدفع لإكمال الطلب.`;
         }
-        state.step = 'AWAITING_ADDRESS_AND_PAYMENT';
-        const subtotal = this.calculateSubtotal(state.cart);
-        const listNames = state.cart.map(i => `${i.productName} (عدد ${i.quantity})`).join('، ');
-        return `تمت إضافة المنتجات المقترحة (${listNames}) إلى طلبك بنجاح. إجمالي المنتجات: ${subtotal} YER.\n\nيرجى تزويدنا بعنوان التوصيل وطريقة الدفع لإكمال الطلب.`;
       }
+      return 'عذراً، لا توجد باقة مقترحة معتمدة حالياً. يرجى تحديد المنتجات التي ترغب في طلبها.';
     }
 
     // Load Live Catalog and Payment Methods for Business Truth
     const catalog = await this.loadCatalog(context);
     const paymentMethods = await this.loadPaymentMethods();
+
+    // --- Budget / Meal Suggestion Query Handling ---
+    const isBudgetOrMealQuery = lowerText.includes('ريال') || lowerText.includes('ميزانية') || lowerText.includes('صبوح') || lowerText.includes('غداء') || lowerText.includes('عشاء') || lowerText.includes('تنصحني') || lowerText.includes('اقترح');
+    if (isBudgetOrMealQuery && state.cart.length === 0) {
+      const budgetMatch = text.match(/\d+/);
+      const budget = budgetMatch ? parseInt(budgetMatch[0], 10) : 1000;
+      const sorted = [...catalog].filter(p => p.inStock !== false).sort((a, b) => a.price - b.price);
+      const bundle: any[] = [];
+      let currentTotal = 0;
+      for (const p of sorted) {
+        if (bundle.length < 4 && currentTotal + p.price <= budget) {
+          bundle.push({ productId: p.id, productName: p.name, price: p.price, quantity: 1 });
+          currentTotal += p.price;
+        }
+      }
+      if (bundle.length > 0) {
+        state.pendingSuggestedBundle = bundle;
+        state.lastResultSet = bundle.map(b => ({ id: b.productId, name: b.productName, price: b.price, inStock: true }));
+        const listStr = bundle.map(b => `- ${b.productName}: ${b.price} YER`).join('\n');
+        return `بناءً على طلبك وميزانيتك (${budget} ريال)، أنصحك بالباقة التالية:\n${listStr}\n\nالإجمالي: ${currentTotal} YER (رسوم التوصيل تحدد لاحقاً).\nهل تعتمد هذه الباقة؟ (اكتب "تمام" للإضافة والسلة).`;
+      }
+    }
 
     // MANDATORY NLU UNDERSTANDING CALL IN PRODUCTION PATH
     const nluResult = await this.nluProvider.understand(text, {
@@ -826,6 +855,8 @@ ${notificationMsg}`;
       const extractedAddress = this.extractAddressText(text);
       if (extractedAddress) {
         state.deliveryAddress = extractedAddress;
+      } else if (!state.deliveryAddress && state.paymentMethodId && state.cart.length > 0 && !paymentRes.resolvedMethod && !paymentRes.disabledMethod) {
+        state.deliveryAddress = text;
       } else if (!state.deliveryAddress && !paymentRes.resolvedMethod && !paymentRes.disabledMethod) {
         const isProductQuery = lowerText.includes('سمن') || lowerText.includes('سكر') || lowerText.includes('بسكوت') || lowerText.includes('أريد') || lowerText.includes('اريد') || lowerText.includes('عسل');
         const isShortAttributeWord = normText === 'وسط' || normText === 'صغير' || normText === 'كبير' || normText === 'احمر' || normText === 'اصفر' || normText === 'نعم' || normText === 'لا' || normText === 'تمام';

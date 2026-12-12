@@ -691,30 +691,7 @@ ${orderContext ? `تفاصيل السلة والطلب:
 
       const agentText = outgoingMessage.text || `أهلاً بك! أنا ${agentIdentity.displayName} نسعد بخدمتك في متجر الذيباني.`;
 
-      // Extract matched catalog products from AI recommendation / reply
-      try {
-        const catalogProducts = await this.fetchCatalogProducts();
-        const agentNorm = BusinessResolver.normalizeArabic(agentText);
-        const matchedProds = catalogProducts.filter(p => {
-          const pNorm = BusinessResolver.normalizeArabic(p.name);
-          return agentNorm.includes(pNorm) || pNorm.split(' ').some(w => w.length > 2 && agentNorm.includes(w));
-        });
-        if (matchedProds.length > 0) {
-          if (!session.checkoutState) {
-            session.checkoutState = { cart: [], step: 'NO_ORDER' };
-          }
-          const resultSet = matchedProds.map(p => ({
-            id: p.id,
-            name: p.name,
-            price: p.price,
-            inStock: p.inStock !== false
-          }));
-          session.checkoutState.lastResultSet = resultSet;
-          (session.checkoutState as any).pendingSuggestedItems = resultSet;
-        }
-      } catch (err) {
-        // Non-blocking catch
-      }
+
 
       this.sessionStore.addMessage(conversationId, {
         id: outgoingMessage.messageId || `msg-out-${Date.now()}`,
