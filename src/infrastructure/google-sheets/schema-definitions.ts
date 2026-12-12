@@ -119,7 +119,7 @@ export const CanonicalSchemas: Record<string, ISchemaDefinition> = {
     scope: 'STORE',
     primaryKey: 'id',
     requiredHeaders: ['id', 'tenantId', 'storeId', 'name', 'isActive', 'displayOrder', 'createdAt', 'updatedAt'],
-    optionalHeaders: ['deliveryFee', 'currency', 'estimatedDeliveryMinutes'],
+    optionalHeaders: ['deliveryFee', 'currency', 'estimatedDeliveryMinutes', 'country', 'city', 'district', 'centerLat', 'centerLng', 'radiusKm'],
     foreignKeys: ['tenantId', 'storeId']
   },
   store_contacts: {
@@ -135,7 +135,7 @@ export const CanonicalSchemas: Record<string, ISchemaDefinition> = {
     scope: 'STORE',
     primaryKey: 'id',
     requiredHeaders: ['id', 'tenantId', 'storeId', 'address', 'isActive', 'createdAt', 'updatedAt'],
-    optionalHeaders: ['name', 'googleMapsUrl', 'mapUrl', 'latitude', 'longitude', 'coordinates', 'displayOrder'],
+    optionalHeaders: ['name', 'googleMapsUrl', 'mapUrl', 'latitude', 'longitude', 'coordinates', 'radiusKm', 'displayOrder'],
     foreignKeys: ['tenantId', 'storeId']
   },
   store_notices: {

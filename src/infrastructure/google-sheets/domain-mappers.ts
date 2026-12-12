@@ -262,6 +262,12 @@ export class DeliveryZoneMapper implements ISheetMapper<DeliveryZone> {
     const deliveryFeeStr = headerMap.getValue(rowValues, 'deliveryFee') || '0';
     const currency = headerMap.getValue(rowValues, 'currency') || 'YER';
     const estMinutes = headerMap.getValue(rowValues, 'estimatedDeliveryMinutes') || '';
+    const country = headerMap.getValue(rowValues, 'country') || '';
+    const city = headerMap.getValue(rowValues, 'city') || '';
+    const district = headerMap.getValue(rowValues, 'district') || '';
+    const centerLat = headerMap.getValue(rowValues, 'centerLat') || '';
+    const centerLng = headerMap.getValue(rowValues, 'centerLng') || '';
+    const radiusKm = headerMap.getValue(rowValues, 'radiusKm') || '';
     const createdAtStr = headerMap.requireValue(rowValues, 'createdAt');
     const updatedAtStr = headerMap.requireValue(rowValues, 'updatedAt');
 
@@ -275,6 +281,12 @@ export class DeliveryZoneMapper implements ISheetMapper<DeliveryZone> {
       deliveryFee: parseFloat(deliveryFeeStr) || 0,
       currency,
       estimatedDeliveryMinutes: estMinutes,
+      country,
+      city,
+      district,
+      centerLat: centerLat ? parseFloat(centerLat) : undefined,
+      centerLng: centerLng ? parseFloat(centerLng) : undefined,
+      radiusKm: radiusKm ? parseFloat(radiusKm) : undefined,
       createdAt: new Date(createdAtStr),
       updatedAt: new Date(updatedAtStr)
     };
@@ -291,6 +303,12 @@ export class DeliveryZoneMapper implements ISheetMapper<DeliveryZone> {
       deliveryFee: (entity.deliveryFee || 0).toString(),
       currency: entity.currency || 'YER',
       estimatedDeliveryMinutes: (entity.estimatedDeliveryMinutes || '').toString(),
+      country: entity.country || '',
+      city: entity.city || '',
+      district: entity.district || '',
+      centerLat: entity.centerLat !== undefined ? entity.centerLat.toString() : '',
+      centerLng: entity.centerLng !== undefined ? entity.centerLng.toString() : '',
+      radiusKm: entity.radiusKm !== undefined ? entity.radiusKm.toString() : '',
       createdAt: entity.createdAt.toISOString(),
       updatedAt: entity.updatedAt.toISOString()
     });
@@ -316,6 +334,7 @@ export class StoreLocationMapper implements ISheetMapper<StoreLocation> {
     const googleMapsUrl = headerMap.getValue(rowValues, 'googleMapsUrl') || headerMap.getValue(rowValues, 'mapUrl') || '';
     const lat = headerMap.getValue(rowValues, 'latitude') || '';
     const lng = headerMap.getValue(rowValues, 'longitude') || '';
+    const radiusKm = headerMap.getValue(rowValues, 'radiusKm') || '';
     const displayOrderStr = headerMap.getValue(rowValues, 'displayOrder') || '1';
     const createdAtStr = headerMap.requireValue(rowValues, 'createdAt');
     const updatedAtStr = headerMap.requireValue(rowValues, 'updatedAt');
@@ -329,6 +348,7 @@ export class StoreLocationMapper implements ISheetMapper<StoreLocation> {
       googleMapsUrl,
       latitude: lat ? parseFloat(lat) : undefined,
       longitude: lng ? parseFloat(lng) : undefined,
+      radiusKm: radiusKm ? parseFloat(radiusKm) : undefined,
       isActive: parseBoolean(isActiveStr),
       displayOrder: parseInt(displayOrderStr, 10) || 1,
       createdAt: new Date(createdAtStr),
@@ -346,6 +366,7 @@ export class StoreLocationMapper implements ISheetMapper<StoreLocation> {
       googleMapsUrl: entity.googleMapsUrl || '',
       latitude: entity.latitude !== undefined ? entity.latitude.toString() : '',
       longitude: entity.longitude !== undefined ? entity.longitude.toString() : '',
+      radiusKm: entity.radiusKm !== undefined ? entity.radiusKm.toString() : '',
       isActive: formatBoolean(entity.isActive),
       displayOrder: (entity.displayOrder || 1).toString(),
       createdAt: entity.createdAt.toISOString(),

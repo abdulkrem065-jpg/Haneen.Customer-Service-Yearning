@@ -224,6 +224,10 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
   const [notifications, setNotifications] = useState<any[]>([]);
   const [unreadNotifCount, setUnreadNotifCount] = useState<number>(0);
 
+  // CMD-106 Hierarchical Delivery Zones Filter State
+  const [selectedCountryFilter, setSelectedCountryFilter] = useState('ALL');
+  const [selectedCityFilter, setSelectedCityFilter] = useState('ALL');
+
   const fetchCatalogProducts = async () => {
     try {
       const res = await adminFetch(`/api/admin/products?tenantId=${trustedContext.tenantId}&storeId=${trustedContext.storeId}`);
@@ -1602,6 +1606,95 @@ export const StoreSettingsAdmin: React.FC<StoreSettingsAdminProps> = ({ onClose 
                     />
                   </div>
                 </div>
+              </div>
+            </section>
+          )}
+
+          {/* Delivery Zones Hierarchical Management (CMD-106) */}
+          {activeCategory === 'zones' && (
+            <section className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-lg font-bold text-white flex items-center gap-2">
+                    <Map className="w-5 h-5 text-emerald-400" />
+                    إدارة مناطق التوصيل الهرمية (Hierarchical Delivery Zones)
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">تنسيق الدولة → المدينة → المديرية/المنطقة مع رسوم التوصيل، الإحداثيات، ونصف القطر (Zero Hardcoding)</p>
+                </div>
+              </div>
+
+              {/* Filtering Controls */}
+              <div className="bg-slate-950 border border-slate-800 p-4 rounded-xl grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="text-slate-400 block mb-1">تصفية حسب الدولة (Country)</label>
+                  <select
+                    value={selectedCountryFilter}
+                    onChange={(e) => {
+                      setSelectedCountryFilter(e.target.value);
+                      setSelectedCityFilter('ALL');
+                    }}
+                    className="w-full bg-slate-900 border border-slate-800 rounded px-3 py-2 text-white"
+                  >
+                    <option value="ALL">جميع الدول</option>
+                    {Array.from(new Set(deliveryZones.map(z => z.country || 'اليمن'))).map(c => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">تصفية حسب المدينة / المحافظة (City)</label>
+                  <select
+                    value={selectedCityFilter}
+                    onChange={(e) => setSelectedCityFilter(e.target.value)}
+                    className="w-full bg-slate-900 border border-slate-800 rounded px-3 py-2 text-white"
+                  >
+                    <option value="ALL">جميع المدن</option>
+                    {Array.from(new Set(deliveryZones
+                      .filter(z => selectedCountryFilter === 'ALL' || (z.country || 'اليمن') === selectedCountryFilter)
+                      .map(z => z.city || 'صنعاء')
+                    )).map(ci => (
+                      <option key={ci} value={ci}>{ci}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Zones List */}
+              <div className="space-y-3">
+                {deliveryZones
+                  .filter(z => {
+                    const c = z.country || 'اليمن';
+                    const ci = z.city || 'صنعاء';
+                    if (selectedCountryFilter !== 'ALL' && c !== selectedCountryFilter) return false;
+                    if (selectedCityFilter !== 'ALL' && ci !== selectedCityFilter) return false;
+                    return true;
+                  })
+                  .map((dz) => (
+                    <div key={dz.id} className="bg-slate-950 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-white text-sm">{dz.name}</span>
+                          <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[10px] px-2 py-0.5 rounded font-mono">
+                            {dz.country || 'اليمن'} / {dz.city || 'صنعاء'} {dz.district ? `/ ${dz.district}` : ''}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-400 font-mono">
+                          الرسوم: {dz.deliveryFee || 1000} {dz.currency || 'YER'} | الوقت: {dz.estimatedDeliveryMinutes || '30-45 دقيقة'} {dz.radiusKm ? `| النصف قطر: ${dz.radiusKm} كم` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => handleUpdateDomainItem('delivery_zones', dz.id, { isActive: !dz.isActive })}
+                          className={`px-4 py-2 rounded-lg text-xs font-bold border ${
+                            dz.isActive ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/30' : 'bg-slate-900 text-slate-400 border-slate-800'
+                          }`}
+                        >
+                          {dz.isActive ? 'مفعل' : 'معطل'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
               </div>
             </section>
           )}

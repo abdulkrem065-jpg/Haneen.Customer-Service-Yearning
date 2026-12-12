@@ -75,6 +75,7 @@ export interface OrderCheckoutState {
   loyaltyTier?: string;
   discountPercent?: number;
   freeDelivery?: boolean;
+  pendingSuggestedBundle?: Array<{ productId: string; productName: string; price: number; quantity: number }>;
 }
 
 export interface ConversationSession {

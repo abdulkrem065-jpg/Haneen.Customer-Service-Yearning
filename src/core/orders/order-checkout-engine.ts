@@ -213,15 +213,38 @@ export class OrderCheckoutEngine {
     if (!state.customerPhone && ctxAny.customerPhone) state.customerPhone = ctxAny.customerPhone;
     if (!state.customerName && ctxAny.customerName && ctxAny.customerName !== 'عميل المتجر') state.customerName = ctxAny.customerName;
 
-    // --- Confirmation / Agreement Phrase Handling with Suggested Products from Last Turn ---
+    // --- Objection / Complaint / Confusion Check ---
+    const objectionPhrases = ['ما الذي طلب منك', 'فهمتيني غلط', 'ما طلبت هذا', 'غلط', 'خطأ', 'اعتراض', 'مين طلب', 'ليش ضفت'];
+    const isObjection = objectionPhrases.some(op => normText.includes(this.normalizeArabic(op)) || lowerText.includes(op));
+    if (isObjection) {
+      const cartSummary = state.cart.length > 0 
+        ? state.cart.map(i => `${i.productName} (عدد ${i.quantity})`).join('، ')
+        : 'فارغة';
+      return `عذراً على اللبس! سلتك الحالية تحتوي على: ${cartSummary}. هل ترغب في تعديلها أو تفريغها؟ اطلب ما تحب وسأقوم بتنفيذه بدقة.`;
+    }
+
+    // --- Google Maps / Coordinates / Explicit Address Detection Check ---
+    const mapsRegex = /(maps\.google\.com|maps\.app\.goo\.gl|goo\.gl\/maps|lat|lng|الإحداثيات)/i;
+    const coordRegex = /\d{1,2}\.\d+[\s,]+\d{1,2}\.\d+/;
+    const isExplicitAddress = normText.startsWith('عنوان') || normText.startsWith('العنوان') || normText.startsWith('التوصيل إلى');
+    const isMapsOrCoords = mapsRegex.test(text) || coordRegex.test(text);
+
+    if (isMapsOrCoords || isExplicitAddress) {
+      state.deliveryAddress = text;
+      state.step = state.cart.length > 0 ? 'AWAITING_ADDRESS_AND_PAYMENT' : state.step;
+      (state as any).awaitingField = undefined;
+      return `تم حفظ عنوان التوصيل بنجاح: "${text}". يرجى تحديد طريقة الدفع (كاش عند الاستلام، الكريمي، النجم، إلخ) أو تأكيد الطلب.`;
+    }
+
+    // --- Confirmation / Agreement Phrase Handling with Suggested Products from Last Turn / Bundle ---
     const confirmationPhrases = ['تمام', 'حسنا', 'حسناً', 'طيب', 'اوكي', 'اوك', 'موافق', 'جهز الطلب', 'اعتمدها', 'نعم', 'ايوه', 'أوافق', 'تم'];
     const isConfirmationOnly = confirmationPhrases.some(cp => normText === this.normalizeArabic(cp) || normText === cp.toLowerCase() || normText.includes(this.normalizeArabic(cp)));
 
     if (isConfirmationOnly && state.cart.length === 0) {
-      const suggested = state.lastResultSet || (state as any).pendingSuggestedItems;
+      const suggested = (state as any).pendingSuggestedBundle || state.lastResultSet || (state as any).pendingSuggestedItems;
       if (suggested && suggested.length > 0) {
         for (const prod of suggested) {
-          this.addItemToCart(state, prod.id, prod.name, prod.price, 1);
+          this.addItemToCart(state, prod.productId || prod.id, prod.productName || prod.name, prod.price, prod.quantity || 1);
         }
         if (!state.activeOrderDraftId) {
           state.activeOrderDraftId = `draft-${Date.now()}`;
@@ -781,7 +804,7 @@ ${notificationMsg}`;
     );
 
     const inActiveCheckoutStep = (
-      state.step === 'AWAITING_ADDRESS_AND_PAYMENT' ||
+      (state.step as string) === 'AWAITING_ADDRESS_AND_PAYMENT' ||
       state.step === 'AWAITING_CUSTOMER_INFO' ||
       state.step === 'AWAITING_CONFIRMATION' ||
       (state.cart.length > 0 && state.step !== 'ORDER_CREATED' && state.step !== 'CONFIRMED')

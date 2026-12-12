@@ -183,6 +183,12 @@ export interface DeliveryZone {
   deliveryFee?: number;
   currency?: string;
   estimatedDeliveryMinutes?: number | string;
+  country?: string;
+  city?: string;
+  district?: string;
+  centerLat?: number | string;
+  centerLng?: number | string;
+  radiusKm?: number | string;
   displayOrder: number;
   createdAt: Date;
   updatedAt: Date;
@@ -211,6 +217,7 @@ export interface StoreLocation {
   latitude?: number | string;
   longitude?: number | string;
   coordinates?: string;
+  radiusKm?: number | string;
   isActive: boolean;
   displayOrder?: number;
   createdAt: Date;
