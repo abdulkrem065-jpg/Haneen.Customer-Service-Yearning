@@ -13,6 +13,7 @@ import path from 'path';
 import { ChannelGateway } from './src/core/channels/gateway.js';
 import { WebAdapter, WebPayload } from './src/infrastructure/channels/web-adapter.js';
 import { WhatsAppAdapter } from './src/infrastructure/channels/whatsapp-adapter.js';
+import { TelegramAdapter } from './src/infrastructure/channels/telegram-adapter.js';
 import { DefaultContextResolver } from './src/infrastructure/channels/context-resolver.js';
 import { InMemoryIdempotencyService } from './src/infrastructure/channels/idempotency.js';
 import { AgentOrchestrator } from './src/core/orchestrator.js';
@@ -539,6 +540,36 @@ async function startServer() {
     } catch (err: any) {
       console.error('[WhatsApp Webhook] Error processing incoming webhook message:', err.message || err);
       await haneenService.logErrorToSheets('/api/whatsapp/webhook', err.message || String(err), 'wa_' + (req.body?.entry?.[0]?.changes?.[0]?.value?.messages?.[0]?.from || ''));
+    }
+  });
+
+  // Telegram Webhook incoming updates (POST)
+  app.post('/api/telegram/webhook', async (req, res) => {
+    res.sendStatus(200);
+
+    try {
+      const telegramAdapter = new TelegramAdapter();
+      const identity = await telegramAdapter.parseExternalPayload(req.body);
+      if (identity && identity.text) {
+        const conversationId = 'tg_' + identity.externalConversationId;
+        const chatResponse = await haneenService.processMessage({
+          message: identity.text,
+          conversationId,
+          clientIp: req.ip || '127.0.0.1'
+        });
+
+        if (chatResponse && chatResponse.message) {
+          await telegramAdapter.sendMessage({
+            messageId: `msg-out-${Date.now()}`,
+            conversationId: identity.externalConversationId,
+            text: chatResponse.message,
+            handoffToHuman: false
+          });
+        }
+      }
+    } catch (err: any) {
+      console.error('[Telegram Webhook] Error processing incoming webhook message:', err.message || err);
+      await haneenService.logErrorToSheets('/api/telegram/webhook', err.message || String(err), 'tg_' + (req.body?.message?.chat?.id || ''));
     }
   });
 

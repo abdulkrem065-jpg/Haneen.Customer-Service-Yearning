@@ -4,6 +4,7 @@ import nodemailer from 'nodemailer';
 import { Order } from '../data/domain';
 import { DataOperationContext } from '../data/provider';
 import { WhatsAppAdapter } from '../../infrastructure/channels/whatsapp-adapter';
+import { TelegramAdapter } from '../../infrastructure/channels/telegram-adapter';
 
 export async function sendDualAdminAlert(alertText: string): Promise<void> {
   const adminWa = process.env.ADMIN_WHATSAPP_NUMBER;
@@ -20,6 +21,17 @@ export async function sendDualAdminAlert(alertText: string): Promise<void> {
       });
     } catch (err) {
       console.warn('[AdminNotifier] Failed to send WhatsApp admin alert:', err);
+    }
+  }
+
+  const adminTelegramChat = process.env.TELEGRAM_ADMIN_CHAT_ID;
+  const tgToken = process.env.TELEGRAM_BOT_TOKEN;
+  if (adminTelegramChat && tgToken) {
+    try {
+      const tgAdapter = new TelegramAdapter();
+      await tgAdapter.sendAdminAlert(alertText, adminTelegramChat);
+    } catch (err) {
+      console.warn('[AdminNotifier] Failed to send Telegram admin alert:', err);
     }
   }
 
