@@ -167,6 +167,41 @@ export class OrderCheckoutEngine {
     return null;
   }
 
+  public static isGreetingOrSocialPhrase(text: string): boolean {
+    if (!text) return true;
+    const clean = BusinessResolver.normalizeArabic(text.trim());
+    const greetings = [
+      'مرحبا', 'مرحباً', 'كرحبا', 'حرحبا', 'مربحا', 'مرحباك', 'السللام', 'السلام', 'عليكم',
+      'اهلا', 'أهلاً', 'اهلاً', 'هلا', 'هلاً', 'حياك', 'حيّاك', 'صباح', 'مساء', 'كيف', 'حالك',
+      'اخبارك', 'أخبارك', 'علومك', 'شكرا', 'شكراً', 'تسلم', 'يعطيك', 'العافية', 'تمام', 'طيب',
+      'اوكي', 'اوك', 'موافق', 'نعم', 'لا', 'ايوه', 'ايوة', 'بكم', 'وين', 'متى', 'كم', 'هل', 'أين', 'اين'
+    ];
+    if (greetings.some(g => clean === g || clean.includes(g) || OrderCheckoutEngine.getLevenshteinDistance(clean, g) <= 2)) {
+      return true;
+    }
+    if (clean.length < 2 || /^\d+$/.test(clean) || /^0?7\d+$/.test(clean)) {
+      return true;
+    }
+    return false;
+  }
+
+  private static getLevenshteinDistance(a: string, b: string): number {
+    const matrix = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
+    for (let i = 0; i <= a.length; i++) matrix[i][0] = i;
+    for (let j = 0; j <= b.length; j++) matrix[0][j] = j;
+    for (let i = 1; i <= a.length; i++) {
+      for (let j = 1; j <= b.length; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        matrix[i][j] = Math.min(
+          matrix[i - 1][j] + 1,
+          matrix[i][j - 1] + 1,
+          matrix[i - 1][j - 1] + cost
+        );
+      }
+    }
+    return matrix[a.length][b.length];
+  }
+
   public isReconcilePhrase(text: string): boolean {
     const lower = text.toLowerCase();
     return (
@@ -975,8 +1010,9 @@ ${notificationMsg}`;
             const listText = res.candidates.map(p => `- ${p.name}: ${p.price} YER (${p.inStock !== false ? 'متوفر' : 'غير متوفر'})`).join('\n');
             return `نعم، متوفر لدينا الأنواع التالية:\n${listText}\nأيها ترغب في طلبه؟`;
           } else {
-            if (this.missingProductDemandLogger && firstSegment) {
-              this.missingProductDemandLogger(firstSegment.queryPhrase || firstSegment.rawText, session.conversationId || 'unknown').catch(() => {});
+            const queryPhrase = firstSegment.queryPhrase || firstSegment.rawText;
+            if (this.missingProductDemandLogger && firstSegment && !OrderCheckoutEngine.isGreetingOrSocialPhrase(queryPhrase)) {
+              this.missingProductDemandLogger(queryPhrase, session.conversationId || 'unknown').catch(() => {});
             }
             return `عذراً، هذا المنتج غير متوفر حالياً في متجر الذيباني.`;
           }
@@ -1139,9 +1175,11 @@ ${notificationMsg}`;
           ambiguousItems.push({ rawText: segment.rawText, candidates: res.candidates });
         } else if (res.status === 'NOT_FOUND') {
           const missingQ = segment.queryPhrase || segment.rawText;
-          notFoundItems.push(missingQ);
-          if (this.missingProductDemandLogger) {
-            this.missingProductDemandLogger(missingQ, session.conversationId || 'unknown').catch(() => {});
+          if (!OrderCheckoutEngine.isGreetingOrSocialPhrase(missingQ)) {
+            notFoundItems.push(missingQ);
+            if (this.missingProductDemandLogger) {
+              this.missingProductDemandLogger(missingQ, session.conversationId || 'unknown').catch(() => {});
+            }
           }
         }
       }
