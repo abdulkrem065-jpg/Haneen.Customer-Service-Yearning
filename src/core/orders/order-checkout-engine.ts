@@ -975,6 +975,9 @@ ${notificationMsg}`;
             const listText = res.candidates.map(p => `- ${p.name}: ${p.price} YER (${p.inStock !== false ? 'متوفر' : 'غير متوفر'})`).join('\n');
             return `نعم، متوفر لدينا الأنواع التالية:\n${listText}\nأيها ترغب في طلبه؟`;
           } else {
+            if (this.missingProductDemandLogger && firstSegment) {
+              this.missingProductDemandLogger(firstSegment.queryPhrase || firstSegment.rawText, session.conversationId || 'unknown').catch(() => {});
+            }
             return `عذراً، هذا المنتج غير متوفر حالياً في متجر الذيباني.`;
           }
         }
@@ -1135,7 +1138,11 @@ ${notificationMsg}`;
         } else if (res.status === 'AMBIGUOUS' && res.candidates) {
           ambiguousItems.push({ rawText: segment.rawText, candidates: res.candidates });
         } else if (res.status === 'NOT_FOUND') {
-          notFoundItems.push(segment.queryPhrase || segment.rawText);
+          const missingQ = segment.queryPhrase || segment.rawText;
+          notFoundItems.push(missingQ);
+          if (this.missingProductDemandLogger) {
+            this.missingProductDemandLogger(missingQ, session.conversationId || 'unknown').catch(() => {});
+          }
         }
       }
 

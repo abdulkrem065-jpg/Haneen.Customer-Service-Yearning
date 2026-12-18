@@ -520,9 +520,44 @@ export class HaneenService implements IHaneenService {
       }
     }
 
-    // Fast-Path Store Info Replies (<200ms without calling Gemini)
+    // Fast-Path Greetings (<200ms without calling Gemini)
     const fastText = userText.trim().toLowerCase();
     const normFast = BusinessResolver.normalizeArabic(fastText);
+    const isGreeting = (
+      normFast.includes('السلام عليكم') ||
+      normFast.includes('مرحباً') ||
+      normFast.includes('مرحبا') ||
+      normFast.includes('اهلا') ||
+      normFast.includes('أهلاً') ||
+      normFast.includes('هلا') ||
+      normFast.includes('صباح الخير') ||
+      normFast.includes('مساء الخير') ||
+      normFast.includes('مساكم الله') ||
+      normFast.includes('كيف حالك') ||
+      normFast.includes('السلام') ||
+      normFast === 'hi' ||
+      normFast === 'hello' ||
+      normFast === 'مرحبا'
+    );
+
+    if (isGreeting) {
+      const reply = `وعليكم السلام ورحمة الله وبركاته! أهلاً بك في متجر الذيباني. أنا ${agentIdentity.displayName}، كيف يمكنني مساعدتك اليوم؟ (يمكنك طلب المنتجات، الاستعلام عن الأسعار، أو إرسال موقع التوصيل).`;
+      this.sessionStore.addMessage(conversationId, {
+        id: `msg-out-${Date.now()}`,
+        text: reply,
+        sender: 'AGENT',
+        timestamp: new Date()
+      });
+      await this.logConversationToSheets(conversationId, session.status, userText, reply);
+      return {
+        conversationId,
+        message: reply,
+        status: session.status,
+        timestamp: new Date()
+      };
+    }
+
+    // Fast-Path Store Info Replies (<200ms without calling Gemini)
     const isHoursQuery = normFast.includes('ساعات العمل') || normFast.includes('متى تفتح') || normFast.includes('اوقات الدوام') || normFast.includes('الدوام') || normFast.includes('متى تقفل') || normFast.includes('مواعيد');
     const isLocationQuery = normFast.includes('وين موقعكم') || normFast.includes('وين مكانكم') || normFast.includes('عنوانكم') || normFast.includes('فين المحل') || normFast.includes('موقع المتجر') || normFast.includes('عنوان المتجر');
     const isDeliveryQuery = normFast.includes('كم التوصيل') || normFast.includes('رسوم التوصيل') || normFast.includes('وين توصلون') || normFast.includes('مناطق التوصيل') || normFast.includes('هل توصلون') || normFast.includes('التوصيل');
@@ -637,7 +672,11 @@ ${orderContext ? `تفاصيل السلة والطلب:
     const checkoutEngine = new OrderCheckoutEngine(
       () => this.fetchCatalogProducts(),
       () => this.fetchDeliveryConfiguration(),
-      () => this.fetchPaymentMethods()
+      () => this.fetchPaymentMethods(),
+      undefined,
+      undefined,
+      undefined,
+      (query, convId) => this.logMissingProductDemand(query, convId)
     );
     const checkoutResult = await checkoutEngine.handleCheckoutMessage(userText, session, {
       tenantId: CANONICAL_TENANT_ID,

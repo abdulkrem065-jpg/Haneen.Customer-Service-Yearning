@@ -573,6 +573,36 @@ async function startServer() {
     }
   });
 
+  // Telegram Set Webhook Endpoint (Admin Protected under /api/admin)
+  app.post('/api/admin/telegram/set-webhook', async (req, res) => {
+    try {
+      const botToken = process.env.TELEGRAM_BOT_TOKEN;
+      if (!botToken) {
+        return res.status(400).json({ success: false, error: 'TELEGRAM_BOT_TOKEN is not configured in environment variables' });
+      }
+
+      const { webhookUrl } = req.body || {};
+      const protocol = req.headers['x-forwarded-proto'] || 'https';
+      const host = req.headers['host'] || '';
+      const targetUrl = webhookUrl || `${protocol}://${host}/api/telegram/webhook`;
+
+      const response = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: targetUrl })
+      });
+
+      const data = await response.json() as any;
+      if (!response.ok || !data.ok) {
+        return res.status(400).json({ success: false, error: data.description || 'Failed to set Telegram webhook' });
+      }
+
+      res.status(200).json({ success: true, verdict: 'TELEGRAM_WEBHOOK_SET', url: targetUrl, result: data });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message || 'Failed to set Telegram webhook' });
+    }
+  });
+
   // Health check
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok' });
