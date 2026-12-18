@@ -101,7 +101,7 @@ export class HaneenService implements IHaneenService {
     this.leadStore = leadStore || new InMemoryLeadStore();
     this.rateLimiter = rateLimiter || new ChatRateLimiter({ maxRequests: 30, windowMs: 60000 });
     this.identityStore = options?.identityStore || AgentIdentityStore.getInstance();
-    this.aiTimeoutMs = options?.aiTimeoutMs ?? 30000;
+    this.aiTimeoutMs = options?.aiTimeoutMs ?? 45000;
     this.sheetsTransport = options?.sheetsTransport || null;
     this.aiProvider = options?.aiProvider || null;
   }
@@ -758,13 +758,34 @@ ${orderContext ? `تفاصيل السلة والطلب:
         timestamp: new Date()
       };
     } catch (err: any) {
+      const errMessage = err.message || String(err);
+      let errorType = 'AI_PROCESSING_ERROR';
+      if (errMessage.includes('429') || errMessage.includes('rate limit') || errMessage.includes('RESOURCE_EXHAUSTED')) {
+        errorType = 'RATE_LIMIT_EXCEEDED';
+      } else if (errMessage.includes('timed out') || errMessage.includes('timeout')) {
+        errorType = 'AI_TIMEOUT';
+      } else if (errMessage.includes('network') || errMessage.includes('fetch failed') || errMessage.includes('ECONNREFUSED') || errMessage.includes('ETIMEDOUT')) {
+        errorType = 'NETWORK_ERROR';
+      }
+
+      const detailedLogMsg = `[${errorType}] ${errMessage}`;
       this.logger.error('Gemini or Orchestration processing failed', {
         conversationId,
-        error: err.message
+        errorType,
+        error: errMessage
       });
-      await this.logErrorToSheets('HaneenService.processMessage', err.message || String(err), conversationId);
+      await this.logErrorToSheets('HaneenService.processMessage', detailedLogMsg, conversationId, errorType === 'AI_TIMEOUT' ? 'WARN' : 'ERROR');
 
-      const fallbackText = `عذراً، الخدمة مشغولة حالياً. جرّب معي بعد لحظات.`;
+      let fallbackText = `عذراً، استغرق الرد وقتاً أطول من المعتاد. يرجى إعادة محاولة إرسال طلبك.`;
+      try {
+        const cachedProds = await this.fetchCatalogProducts();
+        if (cachedProds && cachedProds.length > 0) {
+          const topList = cachedProds.slice(0, 4).map(p => `- ${p.name}: ${p.price} YER`).join('\n');
+          fallbackText = `عذراً، حدث بطء مؤقت في استجابة المساعد الذكي. يمكنك طلب منتجاتنا المتاحة مباشرة:\n${topList}\n\nاكتب اسم المنتج وسأقوم بتنفيذ طلبك فوراً.`;
+        }
+      } catch (fbErr) {
+        fallbackText = `عذراً، الخدمة مشغولة حالياً. يرجى تزويدي بطلبك وسأقوم بتنفيذه مباشرة.`;
+      }
 
       this.sessionStore.addMessage(conversationId, {
         id: `msg-out-${Date.now()}`,
