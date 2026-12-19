@@ -244,6 +244,86 @@ export class OrderCheckoutEngine {
 
     const state = session.checkoutState;
 
+    // --- 1. System Commands (/start, /help, /cart, /clear) ---
+    if (text.startsWith('/')) {
+      if (text.startsWith('/start')) {
+        return `أهلاً بك في متجر الذيباني! أنا سناء مساعدتك الذكية.\nايش تشتي اليوم؟ (طلب منتج، إرسال الموقع، استعلام الرصيد)`;
+      } else if (text.startsWith('/help')) {
+        return `مساعدة متجر الذيباني: اكتب اسم المنتج لطلبه أو الاستعلام عنه، أو اكتب (حسابي) لمعرفة رصيدك ومديونيتك.`;
+      } else if (text.startsWith('/cart')) {
+        return `سلتك الحالية قيد الإدارة. يمكنك طلب ما تحب وسأقوم بإضافته فوراً.`;
+      } else if (text.startsWith('/clear')) {
+        state.cart = [];
+        state.step = 'NO_ORDER';
+        state.activeOrderDraftId = undefined;
+        return `تمت تصفية السلة وإعادة تعيين الطلب.`;
+      }
+      return `الأمر غير معروف. يمكنك طلب المنتجات أو الاستعلام عن رصيدك.`;
+    }
+
+    // --- 2. Standalone Greetings & Social Phrases ---
+    const strictStandaloneGreetings = [
+      'سلام', 'السلام عليكم', 'هلا', 'حياك', 'حيابك', 'صباح الخير', 'مساء الخير',
+      'كيفك', 'كيف الحال', 'يا غالي', 'يا حاج', 'مرحبا', 'مرحباً', 'كرحبا', 'مرحباا', 'السلم عليكم'
+    ];
+    const isStrictStandaloneGreeting = strictStandaloneGreetings.some(g => normText === this.normalizeArabic(g));
+    const isPurchaseOrInquiryIntent = (
+      normText.includes('اشتي') ||
+      normText.includes('ابغى') ||
+      normText.includes('بغيت') ||
+      normText.includes('ابا') ||
+      normText.includes('هات') ||
+      normText.includes('ادي') ||
+      normText.includes('شل') ||
+      normText.includes('جهز') ||
+      normText.includes('بكم') ||
+      normText.includes('سعر') ||
+      normText.includes('موجود') ||
+      normText.includes('عندكم') ||
+      normText.includes('به') ||
+      normText.includes('عاد به') ||
+      state.cart.length > 0 ||
+      state.step !== 'NO_ORDER'
+    );
+
+    if (isStrictStandaloneGreeting && !isPurchaseOrInquiryIntent) {
+      return `ايش تشتي؟`;
+    }
+
+    // --- 3. Complaint or Edit ---
+    const isComplaintOrEdit = (
+      normText.includes('غلط') ||
+      normText.includes('ناقص') ||
+      normText.includes('ما وصلش') ||
+      normText.includes('رجع لي') ||
+      normText.includes('بدل لي')
+    );
+
+    if (isComplaintOrEdit) {
+      session.status = 'REQUIRES_HUMAN';
+      return `عذراً على الإزعاج! تم تحويل الملاحظة لصاحب المحل للمتابعة الفورية معك.`;
+    }
+
+    // --- 2-Hour Idle Session Timeout Check ---
+    if (session.updatedAt && (Date.now() - new Date(session.updatedAt).getTime() > 2 * 3600 * 1000)) {
+      if (state.step && state.step !== 'NO_ORDER' && state.step !== 'ORDER_CREATED') {
+        state.step = 'NO_ORDER';
+        state.cart = [];
+        state.activeOrderDraftId = undefined;
+        state.awaitingField = undefined;
+      }
+    }
+    const catalogForProtection = await this.loadCatalog(context).catch(() => []);
+    if (state.step === 'AWAITING_CUSTOMER_INFO' || (state as any).awaitingField === 'customerName') {
+      const hasNumbers = /\d/.test(text);
+      const isProductMatch = catalogForProtection.some(p => this.normalizeArabic(p.name).includes(normText) || normText.includes(this.normalizeArabic(p.name)));
+      if (hasNumbers || isProductMatch || text.length < 2) {
+        state.step = 'AWAITING_CUSTOMER_INFO';
+        (state as any).awaitingField = 'customerName';
+        return `عذراً، يرجى إدخال اسم شخصي صحيح (بدون أرقام أو أسماء منتجات مثل "5بيض") لإكمال الطلب.`;
+      }
+    }
+
     const ctxAny = context as any;
     if (!state.customerPhone && ctxAny.customerPhone) state.customerPhone = ctxAny.customerPhone;
     if (!state.customerName && ctxAny.customerName && ctxAny.customerName !== 'عميل المتجر') state.customerName = ctxAny.customerName;
@@ -575,7 +655,7 @@ ${this.formatCartItemsList(state.cart)}
     }
 
     // --- 3. Customer Identity Capture (Name & Phone Number Parsing) ---
-    const confirmationKeywords = ['نعم', 'أؤكد', 'اوكد', 'تأكيد', 'تاكيد', 'موافق', 'تمام', 'جهز', 'ارسل', 'أرسل'];
+    const confirmationKeywords = ['نعم', 'أؤكد', 'اوكد', 'اكد', 'اوقد', 'تأكيد', 'تاكيد', 'موافق', 'تمام', 'جهز', 'ارسل', 'أرسل'];
     const isConfirmationPhrase = confirmationKeywords.some(k => normText.includes(k)) || nluResult.intent === 'CONFIRMATION';
 
     const phoneMatch = this.extractYemenPhone(text);
@@ -667,6 +747,7 @@ ${this.formatCartItemsList(state.cart)}
       normText === 'نعم' ||
       normText === 'ايوه' ||
       normText === 'اوكد' ||
+      normText === 'اكد' ||
       normText === 'اوكد الطلب' ||
       normText === 'نعم اوكد' ||
       normText === 'نعم اوكد الطلب' ||
@@ -675,9 +756,12 @@ ${this.formatCartItemsList(state.cart)}
       normText === 'جهز' ||
       normText === 'جهز الطلب' ||
       normText === 'تاكيد' ||
+      normText === 'تأكيد' ||
       normText === 'تاكيد الطلب' ||
       normText.includes('اوكد') ||
+      normText.includes('اكد') ||
       normText.includes('تاكيد') ||
+      normText.includes('تأكيد') ||
       normText.includes('موافق') ||
       normText.includes('تمام') ||
       normText.includes('جهز')
@@ -845,11 +929,12 @@ ${this.formatCartItemsList(state.cart)}
       }
 
       return `تم استلام طلبك بنجاح. رقم طلبك: ${createdOrder.id}
-الحالة: PENDING (قيد الانتظار والتأكيد)
-الإجمالي: ${totalAmount} YER
+الحالة: قيد الانتظار والتأكيد
+الإجمالي: ${totalAmount} ريال يمني
 العميل: ${customerDisplay}
 طريقة الدفع: ${createdOrder.paymentMethodName}
 عنوان التوصيل: ${createdOrder.deliveryAddress}
+تاريخ الطلب: ${formatArabicDateTime(createdOrder.createdAt || new Date())}
 ${notificationMsg}`;
     }
 
@@ -1014,7 +1099,7 @@ ${notificationMsg}`;
             if (this.missingProductDemandLogger && firstSegment && !OrderCheckoutEngine.isGreetingOrSocialPhrase(queryPhrase)) {
               this.missingProductDemandLogger(queryPhrase, session.conversationId || 'unknown').catch(() => {});
             }
-            return `عذراً، هذا المنتج غير متوفر حالياً في متجر الذيباني.`;
+            return `مابش عندنا ذلحين.`;
           }
         }
       }
@@ -1203,8 +1288,7 @@ ${notificationMsg}`;
 
       // Handle Not Found Items (No wrong substitution!)
       if (addedProducts.length === 0 && notFoundItems.length > 0) {
-        const missingNames = notFoundItems.join('، ');
-        return `عذراً، لم نجد منتج (${missingNames}) بهذا الاسم في المتجر.`;
+        return `مابش عندنا ذلحين.`;
       }
 
       // Mutate cart via RECONCILE_CART or ADD_ITEM
@@ -1263,7 +1347,7 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
     return str
       .toLowerCase()
       .replace(/[\u064B-\u0652]/g, '')
-      .replace(/[أإآ]/g, 'ا')
+      .replace(/[إأآا]/g, 'ا')
       .replace(/ؤ/g, 'و')
       .replace(/ئ/g, 'ي')
       .replace(/ة/g, 'ه')
@@ -1647,7 +1731,7 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
   }
 
   public formatCartItemsList(cart: CartItem[]): string {
-    return cart.map(i => `- ${i.productName} (عدد ${i.quantity}): ${i.subtotal} YER`).join('\n');
+    return cart.map(i => `- ${i.productName} (عدد ${i.quantity}): ${i.subtotal} ريال يمني`).join('\n');
   }
 
   public generateOrderSummary(state: OrderCheckoutState): string {
@@ -1660,17 +1744,19 @@ ${this.formatCartItemsList(state.cart)}${notFoundNotice}${ambiguousNotice}
     state.total = total;
 
     const itemsText = this.formatCartItemsList(state.cart);
+    const formattedDate = formatArabicDateTime(new Date());
 
     return `ملخص الطلب:
 ${itemsText}
 ---
-مجموع المنتجات: ${subtotal} YER
-رسوم التوصيل: ${fee} YER
-الإجمالي النهائي: ${total} YER
+مجموع المنتجات: ${subtotal} ريال يمني
+رسوم التوصيل: ${fee} ريال يمني
+الإجمالي النهائي: ${total} ريال يمني
 طريقة الدفع: ${state.paymentMethodName || 'كاش عند الاستلام'}
 عنوان التوصيل: ${state.deliveryAddress || 'لم يحدد'}
-${state.customerName ? `اسم العميل: ${state.customerName}\n` : ''}${state.customerPhone ? `رقم الهاتف: ${state.customerPhone}\n` : ''}
-هل تؤكد الطلب؟ (يرجى الرد بـ "أؤكد" أو "نعم")`;
+${state.customerName ? `اسم العميل: ${state.customerName}\n` : ''}${state.customerPhone ? `رقم الهاتف: ${state.customerPhone}\n` : ''}تاريخ الطلب: ${formattedDate}
+
+يرجى تأكيد الطلب أو إلغاؤه (أو الرد بـ "أؤكد" أو "نعم"):`;
   }
 
   private async loadCatalog(context: DataOperationContext): Promise<Product[]> {
@@ -1713,15 +1799,35 @@ ${state.customerName ? `اسم العميل: ${state.customerName}\n` : ''}${sta
 
   private formatOrderStatus(status: string): string {
     const statusMap: Record<string, string> = {
-      'PENDING': 'قيد الانتظار والتأكيد (PENDING)',
-      'CONFIRMED': 'تم التأكيد (CONFIRMED)',
-      'PREPARING': 'قيد التجهيز (PREPARING)',
-      'READY_FOR_DELIVERY': 'جاهز للتوصيل (READY_FOR_DELIVERY)',
-      'OUT_FOR_DELIVERY': 'خرج للتوصيل (OUT_FOR_DELIVERY)',
-      'DELIVERED': 'تم التوصيل بنجاح (DELIVERED)',
-      'CANCELLED': 'ملغي (CANCELLED)'
+      'PENDING': 'قيد الانتظار والتأكيد',
+      'CONFIRMED': 'تم التأكيد',
+      'PREPARING': 'قيد التجهيز',
+      'READY_FOR_DELIVERY': 'جاهز للتوصيل',
+      'OUT_FOR_DELIVERY': 'خرج للتوصيل',
+      'DELIVERED': 'تم التوصيل بنجاح',
+      'CANCELLED': 'ملغي'
     };
     return statusMap[status] || status;
   }
 }
+
+export function formatArabicDateTime(dateInput: Date | string | number = new Date()): string {
+  const d = new Date(dateInput);
+  try {
+    const formatter = new Intl.DateTimeFormat('ar-YE', {
+      timeZone: 'Asia/Aden',
+      calendar: 'gregory',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    });
+    return formatter.format(d);
+  } catch (e) {
+    return d.toLocaleString('ar-SA', { timeZone: 'Asia/Aden' });
+  }
+}
+
 

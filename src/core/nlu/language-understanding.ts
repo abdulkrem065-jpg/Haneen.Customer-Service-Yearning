@@ -238,12 +238,16 @@ export class UniversalLanguageUnderstandingProvider implements ILanguageUndersta
       norm === 'ايوه' ||
       norm === 'موافق' ||
       norm === 'تاكيد' ||
+      norm === 'تأكيد' ||
       norm === 'تاكيد الطلب' ||
       norm === 'جهز' ||
       norm === 'جهز الطلب' ||
       norm === 'اوكد' ||
+      norm === 'اكد' ||
       norm.includes('اوكد') ||
+      norm.includes('اكد') ||
       norm.includes('تاكيد') ||
+      norm.includes('تأكيد') ||
       norm.includes('موافق');
 
     if (isConfirmationText) {

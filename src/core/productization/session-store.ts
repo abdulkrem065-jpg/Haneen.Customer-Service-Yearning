@@ -65,6 +65,7 @@ export interface OrderCheckoutState {
   pendingClarification?: PendingClarificationState;
   createdOrderId?: string;
   idempotencyToken?: string;
+  awaitingField?: string;
 
   // CMD-105 Context Manager Extensions (No parallel memory architecture)
   currentIntent?: string;

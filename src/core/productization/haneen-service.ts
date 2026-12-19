@@ -17,6 +17,7 @@ import { IGoogleSheetsTransport } from '../../infrastructure/google-sheets/trans
 import { OrderCheckoutEngine } from '../orders/order-checkout-engine.js';
 import { BusinessResolver } from '../orders/business-resolver.js';
 import { sendDualAdminAlert } from '../orders/admin-notifier.js';
+import { TelegramAdapter } from '../../infrastructure/channels/telegram-adapter.js';
 import { ProductMapper, DeliveryConfigurationMapper, PaymentMethodMapper } from '../../infrastructure/google-sheets/domain-mappers.js';
 import { Product, DeliveryConfiguration, PaymentMethod } from '../data/domain.js';
 
@@ -58,7 +59,7 @@ export interface ChatRequestPayload {
 export interface ChatResponsePayload {
   conversationId: string;
   message: string;
-  status: 'ACTIVE' | 'REQUIRES_HUMAN' | 'CLOSED';
+  status: 'ACTIVE' | 'REQUIRES_HUMAN' | 'CLOSED' | 'REQUEST_CONTACT';
   handoffState?: {
     reason: string;
     requestedAt: Date;
@@ -157,7 +158,7 @@ export class HaneenService implements IHaneenService {
       const transport = this.getSheetsTransport();
       if (!transport) return;
       const nowIso = new Date().toISOString();
-      const channel = conversationId.startsWith('wa_') ? 'WHATSAPP' : 'WEB';
+      const channel = conversationId.startsWith('tg_') ? 'TELEGRAM' : conversationId.startsWith('wa_') ? 'WHATSAPP' : 'WEB';
       await transport.addRow('conversations', [
         conversationId,
         CANONICAL_TENANT_ID,
@@ -555,6 +556,42 @@ export class HaneenService implements IHaneenService {
         status: session.status,
         timestamp: new Date()
       };
+    }
+
+    // Fast-Path Balance & Account Inquiry Check
+    const isBalanceQuery = (
+      normFast.includes('حسابي') ||
+      normFast.includes('مديونيتي') ||
+      normFast.includes('رصيدي') ||
+      normFast.includes('كم علي') ||
+      normFast.includes('كشف حساب') ||
+      normFast.includes('الرصيد')
+    );
+
+    const isContactSubmission = userText.startsWith('__CONTACT__:');
+    let contactPhoneVal: string | undefined;
+    if (isContactSubmission) {
+      contactPhoneVal = userText.replace('__CONTACT__:', '').trim();
+    }
+
+    if (isBalanceQuery || isContactSubmission || (conversationId.startsWith('tg_') && isBalanceQuery)) {
+      const chatId = conversationId.replace(/^tg_/, '');
+      const balResult = await this.handleCustomerBalanceQuery(chatId, userText, contactPhoneVal);
+      if (balResult) {
+        this.sessionStore.addMessage(conversationId, {
+          id: `msg-out-${Date.now()}`,
+          text: balResult.message,
+          sender: 'AGENT',
+          timestamp: new Date()
+        });
+        await this.logConversationToSheets(conversationId, session.status, userText, balResult.message);
+        return {
+          conversationId,
+          message: balResult.message,
+          status: balResult.status === 'REQUEST_CONTACT' ? 'REQUEST_CONTACT' : session.status,
+          timestamp: new Date()
+        };
+      }
     }
 
     // Fast-Path Store Info Replies (<200ms without calling Gemini)
@@ -1155,6 +1192,298 @@ ${categoriesSummary}
       return methods;
     } catch (e) {
       return this.cachedPaymentMethods?.methods || [];
+    }
+  }
+
+  public async handleCustomerBalanceQuery(chatId: string, userText: string, contactPhone?: string): Promise<{ message: string; status: string } | null> {
+    const transport = this.getSheetsTransport();
+    if (!transport) {
+      return { message: 'عذراً، نظام الحسابات والمديونيات غير متصل حالياً.', status: 'ACTIVE' };
+    }
+
+    try {
+      const rows = await transport.getRows('customer_balances').catch(() => []);
+      if (!rows || rows.length <= 1) {
+        await this.logBalanceAudit(chatId, 'QUERY_NO_RECORDS', 'No customer_balances tab found');
+        return { message: 'عذراً، لا توجد سجلات حسابات مسجلة حالياً في النظام.', status: 'ACTIVE' };
+      }
+
+      const h = new HeaderMap(rows[0].values, rows[0].values);
+      let matchedRow: any = null;
+      let matchedRowIndex = -1;
+
+      // 1. Check if chatId is already linked
+      for (let i = 1; i < rows.length; i++) {
+        const rowVals = rows[i].values;
+        const linkedChatId = h.getValue(rowVals, 'telegram_chat_id');
+        if (linkedChatId && linkedChatId.trim() === chatId) {
+          matchedRow = {
+            id: h.getValue(rowVals, 'id'),
+            name: h.getValue(rowVals, 'name'),
+            phone: h.getValue(rowVals, 'phone'),
+            allowBotQuery: h.getValue(rowVals, 'allow_bot_query')?.toUpperCase() === 'TRUE',
+            balanceYer: parseFloat(h.getValue(rowVals, 'balance_yer') || '0'),
+            balanceSar: parseFloat(h.getValue(rowVals, 'balance_sar') || '0'),
+            balanceUsd: parseFloat(h.getValue(rowVals, 'balance_usd') || '0'),
+            creditLimitYer: parseFloat(h.getValue(rowVals, 'credit_limit_yer') || '0'),
+            lastPaymentDate: h.getValue(rowVals, 'last_payment_date') || 'غير متاح',
+            lastUpdated: h.getValue(rowVals, 'last_updated') || new Date().toISOString()
+          };
+          matchedRowIndex = rows[i].rowNumber;
+          break;
+        }
+      }
+
+      // 2. If contactPhone provided, match phone
+      if (!matchedRow && contactPhone) {
+        const cleanContactPhone = contactPhone.replace(/^\+/, '').replace(/\s+/g, '').trim();
+        for (let i = 1; i < rows.length; i++) {
+          const rowVals = rows[i].values;
+          const sheetPhone = (h.getValue(rowVals, 'phone') || '').replace(/^\+/, '').replace(/\s+/g, '').trim();
+          const allowQuery = h.getValue(rowVals, 'allow_bot_query')?.toUpperCase() === 'TRUE';
+          if (sheetPhone && cleanContactPhone.includes(sheetPhone) && allowQuery) {
+            matchedRow = {
+              id: h.getValue(rowVals, 'id'),
+              name: h.getValue(rowVals, 'name'),
+              phone: h.getValue(rowVals, 'phone'),
+              allowBotQuery: allowQuery,
+              balanceYer: parseFloat(h.getValue(rowVals, 'balance_yer') || '0'),
+              balanceSar: parseFloat(h.getValue(rowVals, 'balance_sar') || '0'),
+              balanceUsd: parseFloat(h.getValue(rowVals, 'balance_usd') || '0'),
+              creditLimitYer: parseFloat(h.getValue(rowVals, 'credit_limit_yer') || '0'),
+              lastPaymentDate: h.getValue(rowVals, 'last_payment_date') || 'غير متاح',
+              lastUpdated: h.getValue(rowVals, 'last_updated') || new Date().toISOString()
+            };
+            matchedRowIndex = rows[i].rowNumber;
+            break;
+          }
+        }
+      }
+
+      // 3. If not linked, request contact
+      if (!matchedRow) {
+        await this.logBalanceAudit(chatId, 'LINK_REQUEST_CONTACT', contactPhone ? `Phone ${contactPhone} not matched` : 'Not linked');
+        return {
+          message: 'للاستعلام عن رصيدك وحسابك المالي، يرجى مشاركة رقم هاتف الجوال المسجل لدينا عبر الضغط على الزر أدناه:',
+          status: 'REQUEST_CONTACT'
+        };
+      }
+
+      if (!matchedRow.allowBotQuery) {
+        await this.logBalanceAudit(chatId, 'ACCESS_DENIED', `Customer ${matchedRow.id} bot query disabled`);
+        return { message: 'عذراً، خدمة الاستعلام الآلي عن الحساب غير مفعلة لهذا الحساب حالياً. يرجى التواصل مع الإدارة.', status: 'ACTIVE' };
+      }
+
+      // 4. Check if telegram_chat_id needs admin approval
+      const sheetRowVals = rows.find(r => r.rowNumber === matchedRowIndex)?.values;
+      const currentLinkedChatId = sheetRowVals ? h.getValue(sheetRowVals, 'telegram_chat_id') : '';
+
+      if (!currentLinkedChatId || currentLinkedChatId.trim() !== chatId) {
+        await this.logBalanceAudit(chatId, 'PENDING_ADMIN_APPROVAL', `Customer ${matchedRow.name} (${matchedRow.phone}) requesting link`);
+        const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID || '682510937';
+        const telegramAdapter = new TelegramAdapter();
+        await telegramAdapter.sendInlineKeyboard(
+          'tg_' + adminChatId,
+          `طلب ربط حساب مالي جديد:
+- الاسم: ${matchedRow.name}
+- الهاتف: ${matchedRow.phone}
+- محادثة تيليجرام: ${chatId}`,
+          [
+            [
+              { text: 'موافقة على ربط الحساب', callback_data: `approve_link_${chatId}_${matchedRowIndex}` },
+              { text: 'رفض', callback_data: `reject_link_${chatId}` }
+            ]
+          ]
+        );
+
+        return {
+          message: `تم التعرف على رقم هاتفك (${matchedRow.phone}) والخاص بالعميل (${matchedRow.name}). تم إرسال طلب ربط الحساب للإدارة للموافقة وسيتم إخطارك فوراً.`,
+          status: 'ACTIVE'
+        };
+      }
+
+      // 5. Display Balance (No currency mixing, omit zero balances, mandatory timestamp and last payment date, NO notes)
+      await this.logBalanceAudit(chatId, 'BALANCE_SUCCESS_QUERY', `Customer ${matchedRow.id} queried balance`);
+      const balParts: string[] = [];
+      if (matchedRow.balanceYer !== 0) balParts.push(`- المديونية / الرصيد بالريال اليمني (YER): ${matchedRow.balanceYer} YER`);
+      if (matchedRow.balanceSar !== 0) balParts.push(`- المديونية / الرصيد بالريال السعودي (SAR): ${matchedRow.balanceSar} SAR`);
+      if (matchedRow.balanceUsd !== 0) balParts.push(`- المديونية / الرصيد بالدولار الأمريكي (USD): ${matchedRow.balanceUsd} USD`);
+
+      if (balParts.length === 0) {
+        balParts.push('- صافي الحساب: صفر (لا توجد مديونيات معلقة)');
+      }
+
+      const balanceText = `كشف الحساب المالي لـ (${matchedRow.name}):
+${balParts.join('\n')}
+- الحد الائتماني: ${matchedRow.creditLimitYer} YER
+
+آخر تحديث: ${matchedRow.lastUpdated} | تاريخ آخر سداد: ${matchedRow.lastPaymentDate}`;
+
+      return { message: balanceText, status: 'ACTIVE' };
+    } catch (err: any) {
+      await this.logErrorToSheets('HaneenService.handleCustomerBalanceQuery', err.message || String(err), chatId, 'ERROR');
+      return { message: 'عذراً، حدث خطأ أثناء الاستعلام عن الحساب. يرجى المحاولة لاحقاً.', status: 'ACTIVE' };
+    }
+  }
+
+  private async logBalanceAudit(chatId: string, action: string, details: string): Promise<void> {
+    try {
+      const transport = this.getSheetsTransport();
+      if (!transport) return;
+      const nowIso = new Date().toISOString();
+      await transport.addRow('balance_audit_log', [
+        `aud-${Date.now()}`,
+        CANONICAL_TENANT_ID,
+        CANONICAL_STORE_ID,
+        chatId,
+        action,
+        details,
+        nowIso
+      ]).catch(async () => {
+        await this.logErrorToSheets('BalanceAudit', `${action}: ${details}`, chatId, 'INFO');
+      });
+    } catch (e) {}
+  }
+
+  public async handleTelegramCallback(cbData: string, adminChatId: string, telegramAdapter: TelegramAdapter, callbackQueryId?: string): Promise<void> {
+    const transport = this.getSheetsTransport();
+
+    try {
+      if (cbData.startsWith('approve_link_')) {
+        if (!transport) return;
+        const parts = cbData.replace('approve_link_', '').split('_');
+        const chatId = parts[0];
+        const rowIndex = parseInt(parts[1], 10);
+
+        if (rowIndex && rowIndex > 1) {
+          const rows = await transport.getRows('customer_balances').catch(() => []);
+          const h = new HeaderMap(rows[0].values, rows[0].values);
+          const targetRow = rows.find(r => r.rowNumber === rowIndex);
+          if (targetRow) {
+            const vals = targetRow.values;
+            const updatedVals = [
+              h.getValue(vals, 'id'),
+              h.getValue(vals, 'tenantId') || CANONICAL_TENANT_ID,
+              h.getValue(vals, 'storeId') || CANONICAL_STORE_ID,
+              h.getValue(vals, 'customerId'),
+              h.getValue(vals, 'name'),
+              h.getValue(vals, 'phone'),
+              chatId,
+              h.getValue(vals, 'allow_bot_query') || 'TRUE',
+              h.getValue(vals, 'balance_yer'),
+              h.getValue(vals, 'balance_sar'),
+              h.getValue(vals, 'balance_usd'),
+              h.getValue(vals, 'credit_limit_yer'),
+              h.getValue(vals, 'last_payment_date'),
+              new Date().toISOString(),
+              h.getValue(vals, 'notes')
+            ];
+            await transport.updateRow('customer_balances', rowIndex, updatedVals);
+            await this.logBalanceAudit(chatId, 'ADMIN_APPROVED_LINK', `Admin ${adminChatId} approved link`);
+            
+            await telegramAdapter.sendMessage({
+              messageId: `msg-out-${Date.now()}`,
+              conversationId: chatId,
+              text: 'تمت الموافقة على ربط حسابك المالي بنجاح من قبل الإدارة! يمكنك الآن الاستعلام عن رصيدك ومديونيتك بإرسال كلمة (حسابي) أو (رصيدي).',
+              handoffToHuman: false
+            });
+          }
+        }
+      } else if (cbData.startsWith('reject_link_')) {
+        const chatId = cbData.replace('reject_link_', '');
+        await this.logBalanceAudit(chatId, 'ADMIN_REJECTED_LINK', `Admin ${adminChatId} rejected link`);
+        await telegramAdapter.sendMessage({
+          messageId: `msg-out-${Date.now()}`,
+          conversationId: chatId,
+          text: 'عذراً، تم رفض طلب ربط الحساب المالي من قبل الإدارة.',
+          handoffToHuman: false
+        });
+      } else if (cbData === 'confirm_order' || cbData.startsWith('confirm_order')) {
+        const chatId = adminChatId;
+        const queryId = callbackQueryId || '';
+        console.log('[DEBUG handleTelegramCallback] confirm_order received for chatId:', chatId, 'callbackQueryId:', queryId);
+        if (queryId) {
+          await telegramAdapter.answerCallbackQuery(queryId, 'جارٍ تأكيد الطلب...');
+        }
+        const session = this.sessionStore.getOrCreateSession('tg_' + chatId, {
+          tenantId: CANONICAL_TENANT_ID,
+          storeId: CANONICAL_STORE_ID,
+          agentId: CANONICAL_AGENT_ID
+        });
+        const state = session.checkoutState;
+        console.log('[DEBUG handleTelegramCallback] session state:', state);
+        if (state && state.cart && state.cart.length > 0) {
+          if ((state.step === 'ORDER_CREATED' || state.step === 'CONFIRMED') && state.createdOrderId) {
+            await telegramAdapter.sendMessage({
+              messageId: `msg-out-${Date.now()}`,
+              conversationId: 'tg_' + chatId,
+              text: `تم استلام طلبك مسبقاً. رقم طلبك: ${state.createdOrderId}`,
+              handoffToHuman: false
+            });
+            if (queryId) await telegramAdapter.answerCallbackQuery(queryId, 'الطلب مؤكد مسبقاً.');
+            return;
+          }
+
+          const checkoutEngine = new OrderCheckoutEngine(
+            () => this.fetchCatalogProducts(),
+            () => this.fetchDeliveryConfiguration(),
+            () => this.fetchPaymentMethods(),
+            undefined,
+            undefined,
+            undefined,
+            (query, convId) => this.logMissingProductDemand(query, convId)
+          );
+          const confirmResult = await checkoutEngine.handleCheckoutMessage('نعم', session, {
+            tenantId: CANONICAL_TENANT_ID,
+            storeId: CANONICAL_STORE_ID
+          });
+          console.log('[DEBUG handleTelegramCallback] confirmResult:', confirmResult, 'new step:', state.step);
+          if (confirmResult) {
+            await telegramAdapter.sendMessage({
+              messageId: `msg-out-${Date.now()}`,
+              conversationId: 'tg_' + chatId,
+              text: confirmResult,
+              handoffToHuman: false
+            });
+            if (queryId) await telegramAdapter.answerCallbackQuery(queryId, 'تم تأكيد الطلب بنجاح!');
+          }
+        } else {
+          await telegramAdapter.sendMessage({
+            messageId: `msg-out-${Date.now()}`,
+            conversationId: 'tg_' + chatId,
+            text: 'عذراً، السلة فارغة أو انتهت الجلسة. يرجى إضافة منتجات جديدة.',
+            handoffToHuman: false
+          });
+          if (queryId) await telegramAdapter.answerCallbackQuery(queryId, 'السلة فارغة.');
+        }
+      } else if (cbData === 'cancel_order' || cbData.startsWith('cancel_order')) {
+        const chatId = adminChatId;
+        const callbackQueryId = (arguments[3] as string) || '';
+        const session = this.sessionStore.getOrCreateSession('tg_' + chatId, {
+          tenantId: CANONICAL_TENANT_ID,
+          storeId: CANONICAL_STORE_ID,
+          agentId: CANONICAL_AGENT_ID
+        });
+        if (session.checkoutState) {
+          session.checkoutState.cart = [];
+          session.checkoutState.step = 'NO_ORDER';
+          session.checkoutState.activeOrderDraftId = undefined;
+          this.sessionStore.updateSession(session);
+        }
+        await telegramAdapter.sendMessage({
+          messageId: `msg-out-${Date.now()}`,
+          conversationId: 'tg_' + chatId,
+          text: 'تم إلغاء الطلب بنجاح وتفريغ السلة. هل تود طلب شيء آخر؟',
+          handoffToHuman: false
+        });
+        if (callbackQueryId) await telegramAdapter.answerCallbackQuery(callbackQueryId, 'تم إلغاء الطلب.');
+      }
+    } catch (err: any) {
+      console.error('[TelegramCallback] Error handling callback:', err);
+      const callbackQueryId = (arguments[3] as string) || '';
+      if (callbackQueryId) {
+        await telegramAdapter.answerCallbackQuery(callbackQueryId, 'حدث خطأ، يرجى المحاولة مرة أخرى.');
+      }
     }
   }
 }

@@ -552,6 +552,13 @@ async function startServer() {
       const identity = await telegramAdapter.parseExternalPayload(req.body);
       if (identity && identity.text) {
         const conversationId = 'tg_' + identity.externalConversationId;
+
+        if (identity.text.startsWith('__CALLBACK__:')) {
+          const cbData = identity.text.replace('__CALLBACK__:', '');
+          await haneenService.handleTelegramCallback(cbData, identity.externalConversationId, telegramAdapter, identity.externalMessageId);
+          return;
+        }
+
         const chatResponse = await haneenService.processMessage({
           message: identity.text,
           conversationId,
@@ -559,17 +566,21 @@ async function startServer() {
         });
 
         if (chatResponse && chatResponse.message) {
-          await telegramAdapter.sendMessage({
-            messageId: `msg-out-${Date.now()}`,
-            conversationId: identity.externalConversationId,
-            text: chatResponse.message,
-            handoffToHuman: false
-          });
+          if (chatResponse.status === 'REQUEST_CONTACT' && !identity.text.startsWith('__CONTACT__:')) {
+            await telegramAdapter.sendContactRequest(identity.externalConversationId, chatResponse.message);
+          } else {
+            await telegramAdapter.sendMessage({
+              messageId: `msg-out-${Date.now()}`,
+              conversationId: identity.externalConversationId,
+              text: chatResponse.message,
+              handoffToHuman: false
+            });
+          }
         }
       }
     } catch (err: any) {
       console.error('[Telegram Webhook] Error processing incoming webhook message:', err.message || err);
-      await haneenService.logErrorToSheets('/api/telegram/webhook', err.message || String(err), 'tg_' + (req.body?.message?.chat?.id || ''));
+      await haneenService.logErrorToSheets('/api/telegram/webhook', err.message || String(err), 'tg_' + (req.body?.message?.chat?.id || req.body?.callback_query?.message?.chat?.id || ''));
     }
   });
 

@@ -23,6 +23,18 @@ export interface TelegramUpdate {
       latitude: number;
       longitude: number;
     };
+    contact?: {
+      phone_number: string;
+      first_name?: string;
+      last_name?: string;
+      user_id?: number;
+    };
+  };
+  callback_query?: {
+    id: string;
+    from: { id: number; first_name?: string; username?: string };
+    message?: { chat: { id: number }; message_id: number };
+    data?: string;
   };
 }
 
@@ -34,7 +46,7 @@ export class TelegramAdapter implements IChannelAdapter {
     supportsImages: true,
     supportsFiles: false,
     supportsButtons: true,
-    supportsQuickReplies: false,
+    supportsQuickReplies: true,
     supportsLocation: true,
     supportsTypingIndicator: true
   };
@@ -47,9 +59,20 @@ export class TelegramAdapter implements IChannelAdapter {
     }
 
     const update = payload as Partial<TelegramUpdate>;
-    const msg = update.message;
+    if (update.callback_query) {
+      const cb = update.callback_query;
+      return {
+        externalMessageId: cb.id,
+        externalSenderId: String(cb.from.id),
+        externalConversationId: String(cb.message?.chat.id || cb.from.id),
+        channel: this.channelType,
+        text: `__CALLBACK__:${cb.data || ''}`,
+        metadata: { callbackQuery: cb }
+      };
+    }
 
-    if (!msg || (!msg.text && !msg.location)) {
+    const msg = update.message;
+    if (!msg || (!msg.text && !msg.location && !msg.contact)) {
       throw new InvalidPayloadError('Invalid or empty Telegram message format', this.channelType);
     }
 
@@ -74,6 +97,11 @@ export class TelegramAdapter implements IChannelAdapter {
       metadata.location = { latitude: lat, longitude: lng, googleMapsUrl: mapsUrl };
     }
 
+    if (msg.contact) {
+      text = `__CONTACT__:${msg.contact.phone_number}`;
+      metadata.contact = msg.contact;
+    }
+
     return {
       externalMessageId: String(msg.message_id),
       externalSenderId: String(senderId),
@@ -84,23 +112,49 @@ export class TelegramAdapter implements IChannelAdapter {
     };
   }
 
+  async answerCallbackQuery(callbackQueryId: string, text?: string): Promise<void> {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    if (!botToken || !callbackQueryId) return;
+    try {
+      await fetch(`https://api.telegram.org/bot${botToken}/answerCallbackQuery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ callback_query_id: callbackQueryId, text: text || '' })
+      });
+    } catch (e) {
+      console.warn('[TelegramAdapter] Failed to answer callback query:', e);
+    }
+  }
+
   async sendMessage(message: OutgoingMessage): Promise<void> {
     this.sentMessages.push(message);
 
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
     if (!botToken) {
-      // Non-blocking if token not configured
       return;
     }
 
     try {
       const chatId = message.conversationId.replace(/^tg_/, '');
       const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
-      const payload = {
+      const isOrderSummary = message.text.includes('ملخص الطلب') || message.text.includes('يرجى تأكيد الطلب') || message.text.includes('هل تؤكد الطلب');
+
+      const payload: any = {
         chat_id: chatId,
         text: message.text,
         parse_mode: 'HTML'
       };
+
+      if (isOrderSummary) {
+        payload.reply_markup = {
+          inline_keyboard: [
+            [
+              { text: '✅ تأكيد الطلب', callback_data: 'confirm_order' },
+              { text: '❌ إلغاء الطلب', callback_data: 'cancel_order' }
+            ]
+          ]
+        };
+      }
 
       const response = await fetch(url, {
         method: 'POST',
@@ -119,8 +173,59 @@ export class TelegramAdapter implements IChannelAdapter {
     }
   }
 
+  async sendContactRequest(conversationId: string, textPrompt: string): Promise<void> {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    if (!botToken) return;
+    try {
+      const chatId = conversationId.replace(/^tg_/, '');
+      const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+      const payload = {
+        chat_id: chatId,
+        text: textPrompt,
+        reply_markup: {
+          keyboard: [
+            [{ text: 'مشاركة رقم الهاتف (مطلوب للتحقق)', request_contact: true }]
+          ],
+          resize_keyboard: true,
+          one_time_keyboard: true
+        }
+      };
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch (err) {
+      console.error('[TelegramAdapter] Error sending contact request:', err);
+    }
+  }
+
+  async sendInlineKeyboard(conversationId: string, text: string, buttons: Array<{ text: string; callback_data: string }[]>): Promise<void> {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN;
+    if (!botToken) return;
+    try {
+      const chatId = conversationId.replace(/^tg_/, '');
+      const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+      const payload = {
+        chat_id: chatId,
+        text,
+        parse_mode: 'HTML',
+        reply_markup: {
+          inline_keyboard: buttons
+        }
+      };
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    } catch (err) {
+      console.error('[TelegramAdapter] Error sending inline keyboard:', err);
+    }
+  }
+
   async sendAdminAlert(alertText: string, adminChatId?: string): Promise<void> {
-    const chatId = adminChatId || process.env.TELEGRAM_ADMIN_CHAT_ID;
+    const chatId = adminChatId || process.env.TELEGRAM_ADMIN_CHAT_ID || '682510937';
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
     if (!chatId || !botToken) return;
 
