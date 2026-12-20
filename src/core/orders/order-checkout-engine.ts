@@ -313,16 +313,7 @@ export class OrderCheckoutEngine {
         state.awaitingField = undefined;
       }
     }
-    const catalogForProtection = await this.loadCatalog(context).catch(() => []);
-    if (state.step === 'AWAITING_CUSTOMER_INFO' || (state as any).awaitingField === 'customerName') {
-      const hasNumbers = /\d/.test(text);
-      const isProductMatch = catalogForProtection.some(p => this.normalizeArabic(p.name).includes(normText) || normText.includes(this.normalizeArabic(p.name)));
-      if (hasNumbers || isProductMatch || text.length < 2) {
-        state.step = 'AWAITING_CUSTOMER_INFO';
-        (state as any).awaitingField = 'customerName';
-        return `عذراً، يرجى إدخال اسم شخصي صحيح (بدون أرقام أو أسماء منتجات مثل "5بيض") لإكمال الطلب.`;
-      }
-    }
+    // Name check handled dynamically in customer identity capture section
 
     const ctxAny = context as any;
     if (!state.customerPhone && ctxAny.customerPhone) state.customerPhone = ctxAny.customerPhone;
